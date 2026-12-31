@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import ctypes
-import random
 import sys
 import textwrap
 import tkinter as tk
 from collections import Counter
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from tkinter import messagebox, ttk
@@ -19,9 +19,10 @@ from .persistence import (
     MANUAL_SLOTS,
     autosave,
     available_saves,
-    load_game,
-    load_slot,
+    load_with_backup,
+    save_exists,
     save_slot,
+    slot_path,
 )
 from .story import StoryEngine
 from .world import create_game
@@ -61,8 +62,8 @@ class DaisyApp(tk.Tk):
         self.title_image: tk.PhotoImage | None = None
         self.scene_image: tk.PhotoImage | None = None
         self.save_button: ttk.Button | None = None
-        self.title_button: ttk.Button | None = None
         self.input_locked = False
+        self.exit_save_failed = False
         self.protocol("WM_DELETE_WINDOW", self.close_game)
         self._configure_styles()
         self.show_title()
@@ -118,9 +119,9 @@ class DaisyApp(tk.Tk):
         canvas.pack(fill="both", expand=True)
 
         image_item = None
-        if TITLE_IMAGE.exists():
-            original = tk.PhotoImage(file=TITLE_IMAGE)
-            self.title_image = original.subsample(2, 2)
+        if self.title_image is None and TITLE_IMAGE.exists():
+            self.title_image = tk.PhotoImage(file=TITLE_IMAGE).subsample(2, 2)
+        if self.title_image is not None:
             image_item = canvas.create_image(590, 0, image=self.title_image, anchor="n")
 
         cover = canvas.create_rectangle(0, 470, 1180, 760, fill=COLORS["background"], outline="")
@@ -151,7 +152,7 @@ class DaisyApp(tk.Tk):
             text="Spielstand laden",
             style="Quiet.TButton",
             command=self.show_load_slots,
-            state="normal" if available_saves() or DEFAULT_SAVE_FILE.exists() else "disabled",
+            state="normal" if self.has_saves() else "disabled",
         )
         load_window = canvas.create_window(710, 625, window=load_button, width=200)
         footer = canvas.create_text(
@@ -180,6 +181,12 @@ class DaisyApp(tk.Tk):
         self.active_slot = None
         self.show_game()
 
+    @staticmethod
+    def has_saves() -> bool:
+        return save_exists() or any(
+            save_exists(slot_path(slot)) for slot in ("autosave", *MANUAL_SLOTS)
+        )
+
     def show_load_slots(self) -> None:
         """Zeigt valide Saves mit genug Kontext für eine sichere Auswahl."""
 
@@ -193,27 +200,32 @@ class DaisyApp(tk.Tk):
             fg=COLORS["gold"],
             font=("Georgia", 24, "bold"),
         ).pack(pady=(0, 24))
-        saves = available_saves()
-        for metadata in saves:
-            slot_name = (
-                "Autosave"
-                if metadata.slot == "autosave"
-                else metadata.slot.replace("slot-", "Slot ")
-            )
-            label = (
-                f"{slot_name}: {metadata.location}, Level {metadata.level}\n"
-                f"{metadata.chapter} · {metadata.modified:%d.%m.%Y %H:%M}"
-            )
+        saves = {save.slot: save for save in available_saves()}
+        for slot in ("autosave", *MANUAL_SLOTS):
+            label = "Autosave" if slot == "autosave" else slot.replace("slot-", "Slot ")
+            if metadata := saves.get(slot):
+                if metadata.from_backup:
+                    label += " (Sicherung)"
+                if metadata.finished:
+                    label += " · Abgeschlossen"
+                label += (
+                    f" · {metadata.location}, Level {metadata.level}\n"
+                    f"{metadata.chapter} · {metadata.modified:%d.%m.%Y %H:%M}"
+                )
+            elif save_exists(slot_path(slot)):
+                label += " · Nicht lesbar (Details anzeigen)"
+            else:
+                continue
             ttk.Button(
                 frame,
                 text=label,
                 style="Quiet.TButton",
-                command=lambda slot=metadata.slot: self.load_saved_game(slot=slot),
+                command=lambda selected=slot: self.load_saved_game(slot=selected),
             ).pack(fill="x", pady=5)
-        if DEFAULT_SAVE_FILE.exists():
+        if save_exists():
             ttk.Button(
                 frame,
-                text="Alten saved_game.json laden",
+                text="Terminal-Spielstand laden (saved_game.json)",
                 style="Quiet.TButton",
                 command=lambda: self.load_saved_game(legacy=True),
             ).pack(fill="x", pady=5)
@@ -223,7 +235,8 @@ class DaisyApp(tk.Tk):
 
     def load_saved_game(self, *, slot: str | None = None, legacy: bool = False) -> None:
         try:
-            self.game = load_game() if legacy else load_slot(slot or "autosave")
+            path = DEFAULT_SAVE_FILE if legacy else slot_path(slot or "autosave")
+            self.game, from_backup = load_with_backup(path)
         except (OSError, TypeError, ValueError, KeyError) as error:
             messagebox.showerror(
                 "Spielstand", f"Der Spielstand konnte nicht geladen werden:\n{error}"
@@ -231,13 +244,17 @@ class DaisyApp(tk.Tk):
             return
         self.active_slot = None if legacy or slot == "autosave" else slot
         self.show_game()
-        self.log("Willkommen zurück, Daisy. Dein Abenteuer geht weiter.")
+        if from_backup:
+            self.log("Spielstand aus der Sicherung (.bak) wiederhergestellt.")
+        elif self.interaction_mode == "world":
+            self.log("Willkommen zurück, Daisy. Dein Abenteuer geht weiter.")
 
     def show_game(self) -> None:
         if self.game is None:
             return
         self.clear()
         self.enemies = []
+        self.exit_save_failed = False
 
         header = tk.Frame(self, bg=COLORS["background"], padx=24, pady=18)
         header.pack(fill="x")
@@ -275,23 +292,27 @@ class DaisyApp(tk.Tk):
             command=self.show_save_actions,
         )
         self.save_button.pack(fill="x", pady=4)
-        self.title_button = ttk.Button(
+        ttk.Button(
             bottom,
             text="Zum Titel",
             style="Quiet.TButton",
             command=self.return_to_title,
-        )
-        self.title_button.pack(fill="x", pady=4)
+        ).pack(fill="x", pady=4)
 
         self.scene_label = tk.Label(
             left,
             bg=COLORS["panel"],
             bd=0,
         )
+        # Die Aktionsleiste behält ihren Platz auch bei einem großen Szenenbild.
+        self.actions = tk.Frame(left, bg=COLORS["panel"], pady=14)
+        self.actions.pack(side="bottom", fill="x")
+        self.log_panel = tk.Frame(left, bg=COLORS["panel"])
+        self.log_panel.pack(fill="both", expand=True)
         self.story = tk.Text(
-            left,
-            height=8,
-            width=50,
+            self.log_panel,
+            height=1,
+            width=1,
             wrap="word",
             bg=COLORS["panel"],
             fg=COLORS["text"],
@@ -304,7 +325,7 @@ class DaisyApp(tk.Tk):
             pady=6,
             state="disabled",
         )
-        self.story.pack(fill="both", expand=True)
+        self.pack_scrollable(self.story)
         self.battle_label = tk.Label(
             left,
             justify="left",
@@ -314,9 +335,6 @@ class DaisyApp(tk.Tk):
             padx=12,
             pady=8,
         )
-        self.actions = tk.Frame(left, bg=COLORS["panel"], pady=14)
-        self.actions.pack(fill="x")
-
         tk.Label(
             right,
             text="STATUS",
@@ -324,75 +342,74 @@ class DaisyApp(tk.Tk):
             fg=COLORS["gold"],
             font=("Segoe UI Semibold", 12),
         ).pack(anchor="w")
-        self.status_label = tk.Label(
-            right,
-            justify="left",
-            wraplength=245,
-            bg=COLORS["panel_light"],
-            fg=COLORS["text"],
-            font=("Segoe UI", 11),
-            pady=12,
-        )
-        self.status_label.pack(anchor="w")
         self.health_canvas = tk.Canvas(
             right,
             height=18,
             bg=COLORS["background"],
             highlightthickness=0,
         )
-        self.health_canvas.pack(fill="x", pady=(0, 18))
-
-        tk.Label(
+        self.health_canvas.pack(fill="x", pady=(6, 12))
+        self.status = tk.Text(
             right,
-            text="INVENTAR",
+            height=1,
+            width=1,
+            wrap="word",
             bg=COLORS["panel_light"],
-            fg=COLORS["gold"],
-            font=("Segoe UI Semibold", 12),
-        ).pack(anchor="w")
-        self.inventory_label = tk.Label(
-            right,
-            justify="left",
-            wraplength=240,
-            bg=COLORS["panel_light"],
-            fg=COLORS["muted"],
-            font=("Segoe UI", 10),
-            pady=10,
+            fg=COLORS["text"],
+            font=("Segoe UI", 11),
+            relief="flat",
+            state="disabled",
         )
-        self.inventory_label.pack(anchor="w")
-
+        self.status.tag_configure(
+            "heading", foreground=COLORS["gold"], font=("Segoe UI", 12, "bold")
+        )
+        self.status.tag_configure("inventory", foreground=COLORS["muted"], font=("Segoe UI", 10))
+        self.pack_scrollable(self.status)
         self.refresh()
-        self.restore_actions()
+        self.restore_actions(new_scene=True)
+
+    @staticmethod
+    def pack_scrollable(widget: tk.Text) -> None:
+        scrollbar = ttk.Scrollbar(widget.master, command=widget.yview)
+        scrollbar.pack(side="right", fill="y")
+        widget.configure(yscrollcommand=scrollbar.set)
+        widget.pack(fill="both", expand=True)
 
     def refresh(self) -> None:
         if self.game is None:
             return
         player = self.game.player
         self.location_label.configure(text=self.game.current_location)
-        self.status_label.configure(
-            text=(
-                f"Level {player.level}\n"
-                f"{player.health}/{player.max_health} LP\n"
-                f"{player.experience}/{player.experience_for_next_level} EP\n"
-                f"{sum(player.defeated_enemies.values())} Siege\n\n"
-                f"{self.game.story.chapter}\n\n"
-                f"Nächstes Ziel:\n{self.game.primary_objective()}\n\n"
-                f"Team: {', '.join(self.game.story.party) or 'Daisy allein'}\n"
-                f"Ausrüstung: {', '.join(player.equipment.values()) or 'Keine'}\n"
-                f"Ausrüstungsboni: ANG +{player.equipment_attack_bonus}, "
-                f"VER +{player.equipment_defense_bonus}"
-            )
+        if self.interaction_mode == "battle":
+            objective = "Wähle eine Attacke, nutze ein Heilitem oder fliehe."
+        elif self.interaction_mode == "story":
+            objective = "Wähle unten, wie es weitergeht."
+        else:
+            objective = self.game.primary_objective()
+        self.status.configure(state="normal")
+        self.status.delete("1.0", "end")
+        self.status.insert(
+            "end",
+            f"Level {player.level} · {player.health}/{player.max_health} LP\n"
+            f"{player.experience}/{player.experience_for_next_level} EP"
+            f" · {sum(player.defeated_enemies.values())} Siege\n\n"
+            f"{self.game.story.chapter}\n\n"
+            f"Nächstes Ziel\n{objective}\n\n"
+            f"Team: {', '.join(self.game.story.party) or 'Daisy allein'}\n"
+            f"Ausrüstung: {', '.join(player.equipment.values()) or 'Keine'}\n"
+            f"Ausrüstungsboni: ANG +{player.equipment_attack_bonus}, "
+            f"VER +{player.equipment_defense_bonus}\n\n",
         )
-        inventory_lines = self.game.inventory_summary(detailed=False)
-        preview_limit = 8
-        inventory_text = "\n".join(f"• {line}" for line in inventory_lines[:preview_limit])
-        if len(inventory_lines) > preview_limit:
-            inventory_text += f"\n… {len(inventory_lines) - preview_limit} weitere Gruppen"
-        self.inventory_label.configure(
-            text=(
-                f"{len(player.inventory)}/{player.inventory_capacity} Plätze\n"
-                f"{inventory_text or 'Noch leer'}"
-            )
+        self.status.insert("end", "INVENTAR\n", "heading")
+        items = self.game.inventory_summary(detailed=False)
+        self.status.insert(
+            "end", f"{len(player.inventory)}/{player.inventory_capacity} Plätze\n", "inventory"
         )
+        self.status.insert(
+            "end", "\n".join(f"• {line}" for line in items) or "Noch leer", "inventory"
+        )
+        self.status.yview_moveto(0)
+        self.status.configure(state="disabled")
         self.health_canvas.delete("all")
         self.health_canvas.update_idletasks()
         width = max(1, self.health_canvas.winfo_width())
@@ -415,7 +432,7 @@ class DaisyApp(tk.Tk):
 
     def set_actions(
         self,
-        actions: list[tuple[str, object, str]],
+        actions: list[tuple[str, Callable[[], None], str]],
         *,
         vertical: bool = False,
     ) -> None:
@@ -443,10 +460,10 @@ class DaisyApp(tk.Tk):
             for column in range(3):
                 self.actions.grid_columnconfigure(column, weight=1)
 
-    def invoke_action(self, command: object) -> None:
+    def invoke_action(self, command: Callable[[], None]) -> None:
         """Ignoriert doppelte Klicks, solange die erste Aktion den Zustand wechselt."""
 
-        if self.input_locked or not callable(command):
+        if self.input_locked:
             return
         self.input_locked = True
         try:
@@ -461,28 +478,22 @@ class DaisyApp(tk.Tk):
     def interaction_mode(self) -> str:
         if self.game is None:
             return "title"
-        if not self.game.player.is_alive:
-            return "defeat"
-        if self.game.finished:
-            return "finished"
-        if self.enemies:
-            return "battle"
-        if not self.game.story.complete:
-            return "story"
-        return "world"
+        return self.game.phase(in_battle=bool(self.enemies))
 
-    def restore_actions(self) -> None:
+    def restore_actions(self, *, new_scene: bool = False) -> None:
         """Kehrt nach Untermenüs zum tatsächlichen Spielzustand zurück."""
         mode = self.interaction_mode
-        self.set_persistent_navigation_enabled(mode not in {"battle", "defeat"})
+        self.set_save_enabled(mode in {"world", "story"})
         if mode == "defeat":
             self.show_defeat_actions()
         elif mode == "finished":
+            if new_scene:
+                self.log("Daisys Abenteuer ist abgeschlossen.")
             self.set_actions([("Zum Titel", self.return_to_title, "Daisy.TButton")])
         elif mode == "battle":
             self.show_attack_actions()
         elif mode == "story":
-            self.show_story_node()
+            self.show_story_node(new_scene=new_scene)
         elif mode == "world":
             self.show_main_actions()
 
@@ -505,15 +516,11 @@ class DaisyApp(tk.Tk):
             ("Team", self.show_team, "Quiet.TButton"),
             ("Ausrüstung", self.show_equipment_actions, "Quiet.TButton"),
         ]
-        if self.game is not None and self.game.available_quest_turn_ins():
+        if self.game.available_quest_turn_ins():
             actions.append(("Quest abgeben", self.show_quest_turn_ins, "Daisy.TButton"))
-        if (
-            self.game is not None
-            and self.game.location.dungeon_name
-            and self.game.location.encounters
-        ):
+        if self.game.location.dungeon_name and self.game.location.encounters:
             actions.append(("Dungeon", self.enter_dungeon, "Danger.TButton"))
-        if self.game is not None and self.game.location.safe_haven:
+        if self.game.location.safe_haven:
             actions.extend(
                 [
                     ("Rasten & speichern", self.rest, "Quiet.TButton"),
@@ -564,14 +571,9 @@ class DaisyApp(tk.Tk):
     def turn_in_quest(self, quest_id: str) -> None:
         if not self.allow_mode("world"):
             return
-        for message in self.game.turn_in_quest(quest_id):
+        for message in self.game.submit_quest(quest_id):
             self.log(message)
-        self.autosave_safely()
-        self.refresh()
-        if self.game.activate_story_for_location():
-            self.show_story_node()
-        else:
-            self.show_main_actions()
+        self.resume_after_action()
 
     def show_equipment_actions(self) -> None:
         if not self.allow_mode("world"):
@@ -596,7 +598,7 @@ class DaisyApp(tk.Tk):
                 (label, lambda selected=item: self.equip_item(selected), "Quiet.TButton")
             )
         actions.append(("Zurück", self.show_main_actions, "Danger.TButton"))
-        self.set_actions(actions)
+        self.set_actions(actions, vertical=True)
 
     def equip_item(self, item: str) -> None:
         if not self.allow_mode("world"):
@@ -631,7 +633,7 @@ class DaisyApp(tk.Tk):
         ]
         back = self.show_attack_actions if battle else self.show_main_actions
         actions.append(("Zurück", back, "Danger.TButton"))
-        self.set_actions(actions)
+        self.set_actions(actions, vertical=True)
 
     def use_consumable(self, item: str, *, battle: bool = False) -> None:
         if not self.allow_mode("battle" if battle else "world"):
@@ -646,16 +648,16 @@ class DaisyApp(tk.Tk):
         else:
             self.show_main_actions()
 
-    def show_story_node(self) -> None:
-        if self.game is None or self.game.story.complete:
-            self.show_main_actions()
+    def show_story_node(self, *, new_scene: bool = True) -> None:
+        if not self.allow_mode("story"):
             return
         engine = StoryEngine(self.game)
-        node = engine.current
-        self.show_story_image(node.image)
-        self.log(node.title.upper())
-        for paragraph in node.text:
-            self.log(paragraph)
+        if new_scene:
+            node = engine.current
+            self.show_story_image(node.image)
+            self.log(node.title.upper())
+            for paragraph in node.text:
+                self.log(paragraph)
         self.set_actions(
             [
                 (
@@ -691,7 +693,7 @@ class DaisyApp(tk.Tk):
         self.scene_image = original.subsample(factor, factor)
         self.scene_label.configure(image=self.scene_image, cursor="hand2")
         self.scene_label.bind("<Button-1>", lambda _event: self.enlarge_story_image(path))
-        self.scene_label.pack(fill="x", before=self.story, pady=(0, 12))
+        self.scene_label.pack(fill="x", before=self.log_panel, pady=(0, 12))
 
     def enlarge_story_image(self, path: Path) -> None:
         """Öffnet ein Szenenbild möglichst groß, ohne es abzuschneiden."""
@@ -720,40 +722,29 @@ class DaisyApp(tk.Tk):
     def choose_story(self, choice_id: str) -> None:
         if not self.allow_mode("story"):
             return
-        if self.game is None:
-            return
-        for message in StoryEngine(self.game).choose(choice_id):
+        result = self.game.choose_story(choice_id)
+        for message in result.messages:
             self.log(message)
-        self.autosave_safely()
-        self.refresh()
-        if self.game.story.complete:
-            if self.game.finished:
-                self.set_actions([("Zum Titel", self.show_title, "Daisy.TButton")])
-            else:
-                self.show_main_actions()
-        else:
-            self.show_story_node()
+        self.resume_after_action(result.enemy)
 
     def explore(self) -> None:
         if not self.allow_mode("world"):
             return
-        location = self.game.location
-        location.visited = True
-        self.log(f"{location.name}\n{location.description}")
-        found = self.game.collect_items()
-        self.log("Gefunden: " + ", ".join(found) if found else "Daisy findet nichts Neues.")
-        quest_messages = self.game.update_location_quests()
-        for message in quest_messages:
+        self.log(f"{self.game.location.name}\n{self.game.location.description}")
+        result = self.game.explore()
+        for message in result.messages:
             self.log(message)
+        self.resume_after_action(result.enemy)
+
+    def resume_after_action(self, enemy: Enemy | None = None) -> None:
+        """Sichert die neue Szene oder den Stand direkt vor einem festen Kampf."""
+
         self.autosave_safely()
-        self.refresh()
-        if location.enemy and location.enemy.is_alive:
-            self.start_battle(location.enemy)
-            return
-        if self.game.activate_story_for_location():
-            self.show_story_node()
-            return
-        self.refresh()
+        if enemy is not None:
+            self.start_battle(enemy)
+        else:
+            self.refresh()
+            self.restore_actions(new_scene=True)
 
     def show_travel_actions(self) -> None:
         if not self.allow_mode("world"):
@@ -773,18 +764,16 @@ class DaisyApp(tk.Tk):
             self.log(reason)
             self.show_main_actions()
             return
-        self.game.travel(destination)
+        enemies = self.game.start_journey(destination)
         self.log(f"Daisy reist nach {destination}.")
-        self.refresh()
-        if self.game.activate_story_for_location():
-            self.show_story_node()
-        elif self.game.location.encounters and random.random() < 0.25:
-            enemies = self.game.create_encounter_group()
-            if enemies:
-                self.log("Auf dem Weg lauert Daisy eine Gegnergruppe auf.")
-                self.start_battle(enemies)
+        if self.interaction_mode == "story":
+            self.resume_after_action()
+        elif enemies:
+            self.log("Auf dem Weg lauert Daisy eine Gegnergruppe auf.")
+            self.start_battle(enemies)
         else:
-            self.show_main_actions()
+            self.refresh()
+            self.restore_actions()
 
     def enter_dungeon(self) -> None:
         if not self.allow_mode("world"):
@@ -810,10 +799,10 @@ class DaisyApp(tk.Tk):
             self.log("Der Autosave wurde aktualisiert.")
         self.refresh()
 
-    def show_discard_actions(self) -> None:
+    def show_discard_actions(self, page: int = 0) -> None:
         if not self.allow_mode("world"):
             return
-        if self.game is None or not self.game.location.safe_haven:
+        if not self.game.location.safe_haven:
             self.show_main_actions()
             return
         stacks = [
@@ -825,16 +814,26 @@ class DaisyApp(tk.Tk):
             self.log("Daisy hat keine ablegbaren Gegenstände.")
             self.show_main_actions()
             return
+        page_size = 6
+        start = page * page_size
         actions = [
             (
                 f"{item} ({self.game.player.inventory.count(item)}×)",
                 lambda selected=item: self.discard_stack(selected),
                 "Danger.TButton",
             )
-            for item in stacks
+            for item in stacks[start : start + page_size]
         ]
+        if page:
+            actions.append(
+                ("Vorige Seite", lambda: self.show_discard_actions(page - 1), "Quiet.TButton")
+            )
+        if start + page_size < len(stacks):
+            actions.append(
+                ("Nächste Seite", lambda: self.show_discard_actions(page + 1), "Quiet.TButton")
+            )
         actions.append(("Zurück", self.show_main_actions, "Quiet.TButton"))
-        self.set_actions(actions)
+        self.set_actions(actions, vertical=True)
 
     def discard_stack(self, item: str) -> None:
         if not self.allow_mode("world"):
@@ -845,7 +844,7 @@ class DaisyApp(tk.Tk):
         self.show_discard_actions()
 
     def show_save_actions(self) -> None:
-        if not self.allow_mode("world", "story", "finished"):
+        if not self.allow_mode("world", "story"):
             return
         metadata = {save.slot: save for save in available_saves()}
         actions = []
@@ -854,6 +853,10 @@ class DaisyApp(tk.Tk):
             label = slot.replace("slot-", "Slot ")
             if saved:
                 label += f" überschreiben ({saved.location}, Level {saved.level})"
+                if saved.from_backup:
+                    label += " · Sicherung"
+            elif save_exists(slot_path(slot)):
+                label += " überschreiben (nicht lesbar)"
             actions.append(
                 (label, lambda selected=slot: self.save_to_slot(selected), "Quiet.TButton")
             )
@@ -861,10 +864,9 @@ class DaisyApp(tk.Tk):
         self.set_actions(actions, vertical=True)
 
     def save_to_slot(self, slot: str) -> None:
-        if not self.allow_mode("world", "story", "finished"):
+        if not self.allow_mode("world", "story"):
             return
-        existing = {save.slot for save in available_saves()}
-        if slot in existing and not messagebox.askyesno(
+        if save_exists(slot_path(slot)) and not messagebox.askyesno(
             "Spielstand überschreiben", "Diesen Spielstand wirklich überschreiben?"
         ):
             self.restore_actions()
@@ -881,17 +883,18 @@ class DaisyApp(tk.Tk):
 
     def autosave_safely(self) -> bool:
         # Eine Niederlage darf den letzten fortsetzbaren Autosave nicht ersetzen.
-        if self.game is None or not self.game.player.is_alive or self.enemies:
+        if self.interaction_mode in {"title", "battle", "defeat"}:
             return False
         try:
             autosave(self.game)
         except (OSError, ValueError, TypeError) as error:
             self.log(f"Autosave fehlgeschlagen: {error}")
             return False
+        self.exit_save_failed = False
         return True
 
     def prepare_exit(self) -> bool:
-        if self.game is None or not self.game.player.is_alive:
+        if self.interaction_mode in {"title", "defeat", "finished"}:
             return True
         if self.enemies:
             if not messagebox.askyesno(
@@ -901,10 +904,19 @@ class DaisyApp(tk.Tk):
                 return False
             self.flee()
         if not self.autosave_safely():
-            messagebox.showerror(
-                "Spielstand", "Speichern fehlgeschlagen. Das Spiel bleibt geöffnet."
-            )
             self.restore_actions()
+            if self.exit_save_failed:
+                return messagebox.askyesno(
+                    "Speichern erneut fehlgeschlagen",
+                    "Wirklich ohne Autosave verlassen? Ungesicherter Fortschritt geht verloren.",
+                    default="no",
+                )
+            self.exit_save_failed = True
+            messagebox.showerror(
+                "Spielstand",
+                "Autosave fehlgeschlagen. Versuche einen manuellen Slot. Beim nächsten "
+                "Versuch kannst du das Abenteuer auch ohne Autosave verlassen.",
+            )
             return False
         return True
 
@@ -918,19 +930,18 @@ class DaisyApp(tk.Tk):
 
     def start_battle(self, enemies: Enemy | list[Enemy]) -> None:
         self.enemies = enemies if isinstance(enemies, list) else [enemies]
-        self.set_persistent_navigation_enabled(False)
+        self.set_save_enabled(False)
+        self.refresh()
         names = ", ".join(enemy.name for enemy in self.enemies)
         self.log(f"{len(self.enemies)} Gegner greifen an: {names}")
-        self.battle_label.pack(fill="x", before=self.actions, pady=(8, 0))
+        self.battle_label.pack(fill="x", before=self.log_panel, pady=(8, 0))
         self.refresh_battle_status()
         self.show_attack_actions()
 
-    def set_persistent_navigation_enabled(self, enabled: bool) -> None:
+    def set_save_enabled(self, enabled: bool) -> None:
         state = "normal" if enabled else "disabled"
         if self.save_button is not None and self.save_button.winfo_exists():
             self.save_button.configure(state=state)
-        if self.title_button is not None and self.title_button.winfo_exists():
-            self.title_button.configure(state="normal")
 
     def refresh_battle_status(self) -> None:
         if not self.enemies:
@@ -947,11 +958,9 @@ class DaisyApp(tk.Tk):
     def show_attack_actions(self) -> None:
         if not self.allow_mode("battle"):
             return
-        if self.game is None:
-            return
         actions = [
             (
-                f"{attack.name}\n{textwrap.fill(attack.description, width=26)}",
+                f"{attack.name}\n{textwrap.fill(attack.description, width=16)}",
                 lambda selected=attack: self.show_target_actions(selected),
                 "Daisy.TButton",
             )
@@ -982,14 +991,14 @@ class DaisyApp(tk.Tk):
             for enemy in self.enemies
         ]
         actions.append(("Zurück", self.show_attack_actions, "Quiet.TButton"))
-        self.set_actions(actions)
+        self.set_actions(actions, vertical=True)
 
     def perform_attack(self, attack: Attack, enemy: Enemy) -> None:
         if not self.allow_mode("battle"):
             return
         if attack not in self.game.player.attacks:
             return
-        if self.game is None or enemy not in self.enemies:
+        if enemy not in self.enemies:
             return
         damage = self.game.attack(enemy, attack=attack)
         self.log(f"{attack.name} gegen {enemy.name}: {damage} Schaden.")
@@ -1011,8 +1020,6 @@ class DaisyApp(tk.Tk):
     def enemy_turn(self) -> None:
         if not self.allow_mode("battle"):
             return
-        if self.game is None or not self.enemies:
-            return
         for enemy in self.enemies:
             _result, message = self.game.resolve_enemy_action(enemy)
             self.log(message)
@@ -1027,33 +1034,25 @@ class DaisyApp(tk.Tk):
             self.show_attack_actions()
 
     def finish_battle(self) -> None:
-        if self.game is None:
+        if self.game is None or self.enemies:
             return
-        self.enemies = []
-        self.set_persistent_navigation_enabled(True)
         self.refresh_battle_status()
-        self.autosave_safely()
-        self.refresh()
-        if self.game.activate_story_for_location():
-            self.show_story_node()
-        elif self.game.finished:
-            self.set_actions([("Zum Titel", self.show_title, "Daisy.TButton")])
-        else:
-            self.show_main_actions()
+        self.game.activate_story_for_location()
+        self.resume_after_action()
 
     def flee(self) -> None:
         if not self.allow_mode("battle"):
             return
         self.log("Daisy zieht sich zurück.")
         self.enemies = []
-        self.set_persistent_navigation_enabled(True)
         self.refresh_battle_status()
+        self.refresh()
         self.restore_actions()
 
     def show_defeat_actions(self) -> None:
         self.set_actions(
             [
-                ("Autosave laden", self.show_load_slots, "Daisy.TButton"),
+                ("Spielstand laden", self.show_load_slots, "Daisy.TButton"),
                 ("Neues Spiel", self.start_new_game, "Danger.TButton"),
                 ("Zum Titel", self.return_to_title, "Quiet.TButton"),
             ],

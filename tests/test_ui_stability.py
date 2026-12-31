@@ -11,8 +11,11 @@ from daisy.world import create_game
 
 
 @pytest.fixture
-def app(monkeypatch):
+def app(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("daisy.persistence.user_save_directory", lambda: tmp_path)
     instance = object.__new__(DaisyApp)
+    instance.exit_save_failed = False
     instance.game = create_game()
     instance.enemies = []
     instance.active_slot = None
@@ -22,7 +25,7 @@ def app(monkeypatch):
         "set_actions",
         "show_story_image",
         "refresh_battle_status",
-        "set_persistent_navigation_enabled",
+        "set_save_enabled",
         "show_title",
         "destroy",
         "show_game",
@@ -122,7 +125,71 @@ def test_terminal_states_do_not_offer_world_actions_or_save_dead_player(app, sta
 
 def test_bad_load_keeps_existing_game(app, monkeypatch):
     old = app.game
-    monkeypatch.setattr("daisy.ui.load_slot", Mock(side_effect=ValueError("bad save")))
+    monkeypatch.setattr("daisy.ui.load_with_backup", Mock(side_effect=ValueError("bad save")))
     app.load_saved_game(slot="slot-1")
     assert app.game is old
     app.show_game.assert_not_called()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_load_restored_save_reports_backup(app, monkeypatch, legacy):
+    restored = create_game()
+    monkeypatch.setattr("daisy.ui.load_with_backup", lambda path: (restored, True))
+    app.load_saved_game(legacy=legacy, slot="slot-1")
+    assert app.game is restored
+    assert "Sicherung" in app.log.call_args.args[0]
+
+
+def test_finished_save_cannot_replace_active_run(app, monkeypatch):
+    save = Mock()
+    monkeypatch.setattr("daisy.ui.autosave", save)
+    monkeypatch.setattr("daisy.ui.save_slot", save)
+    app.game.finished = True
+    app.game.story.complete = True
+    app.save_to_slot("slot-1")
+    app.return_to_title()
+    save.assert_not_called()
+    app.show_title.assert_called_once()
+
+
+def test_repeat_exit_failure_requires_explicit_consent_to_leave(app, monkeypatch):
+    confirm = Mock(side_effect=[False, True])
+    monkeypatch.setattr("daisy.ui.messagebox.askyesno", confirm)
+    monkeypatch.setattr("daisy.ui.autosave", Mock(side_effect=OSError("disk full")))
+    app.close_game()
+    confirm.assert_not_called()
+    app.destroy.assert_not_called()
+    app.close_game()
+    app.destroy.assert_not_called()
+    app.close_game()
+    app.destroy.assert_called_once()
+
+
+def test_save_failure_in_story_restores_same_choices_without_repeating_prose(app, monkeypatch):
+    monkeypatch.setattr("daisy.ui.save_slot", Mock(side_effect=OSError("disk full")))
+    app.save_to_slot("slot-1")
+    app.log.assert_not_called()
+    assert app.interaction_mode == "story"
+    assert app.set_actions.call_args.args[0][0][0] == "Mit Papa sprechen"
+
+
+def test_defeat_prevents_even_direct_rest_and_healing(app, monkeypatch):
+    app.game.story.complete = True
+    app.game.current_location = "Dorfbaumhaus"
+    app.game.player.inventory.append("Heilkraut")
+    app.game.player.health = 0
+    before = _game_to_dict(app.game)
+    autosave = Mock()
+    monkeypatch.setattr("daisy.ui.autosave", autosave)
+    app.show_save_actions()
+    app.use_consumable("Heilkraut")
+    app.rest()
+    app.travel("Grauholz")
+    app.return_to_title()
+    autosave.assert_not_called()
+    assert _game_to_dict(app.game) == before
+    assert {row[0] for row in app.set_actions.call_args.args[0]} == {
+        "Spielstand laden",
+        "Neues Spiel",
+        "Zum Titel",
+    }

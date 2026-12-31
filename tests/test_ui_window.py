@@ -1,0 +1,172 @@
+"""Echte Tk-Buttons und lokale Saves. Unter Linux mit xvfb-run ausführbar."""
+
+import os
+import random
+import sys
+from tkinter import ttk
+
+import pytest
+
+from daisy import persistence
+from daisy.ui import DaisyApp
+
+pytestmark = pytest.mark.skipif(
+    sys.platform.startswith("linux") and not os.environ.get("DISPLAY"),
+    reason="Kein X-Display für das Tk-Fenster",
+)
+
+
+@pytest.fixture
+def window(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(persistence, "user_save_directory", lambda: tmp_path)
+    errors = []
+    monkeypatch.setattr("daisy.ui.messagebox.showerror", lambda *args: errors.append(args))
+    monkeypatch.setattr("daisy.ui.messagebox.askyesno", lambda *args, **kwargs: False)
+    app = DaisyApp()
+    app.report_callback_exception = lambda typ, value, tb: errors.append(value)
+    state = random.getstate()
+    random.seed(0)
+    try:
+        app.geometry("980x680")
+        app.update()
+        assert app.winfo_viewable()
+        yield app
+        assert not errors
+    finally:
+        random.setstate(state)
+        app.destroy()
+
+
+def buttons(parent):
+    for child in parent.winfo_children():
+        if isinstance(child, ttk.Button):
+            yield child
+        else:
+            yield from buttons(child)
+
+
+def click(window, *labels):
+    for label in labels:
+        visible = [button for button in buttons(window) if button.winfo_viewable()]
+        match = next((button for button in visible if button["text"].startswith(label)), None)
+        assert match is not None, (label, [button["text"] for button in visible])
+        assert not match.instate(["disabled"])
+        match.invoke()
+        window.update_idletasks()
+
+
+def travel(window, *destinations):
+    for destination in destinations:
+        click(window, "Reisen", destination)
+        assert window.game.current_location == destination
+        if window.interaction_mode == "battle":
+            click(window, "Fliehen")
+
+
+def win(window, name):
+    assert window.interaction_mode == "battle"
+    assert window.enemies[0].name == name
+    assert window.save_button.instate(["disabled"])
+    assert "Erkunden" not in window.status.get("1.0", "end")
+    for _ in range(25):
+        click(window, "Sprung")
+        if window.interaction_mode != "battle":
+            break
+    assert window.game.player.defeated_enemies[name] == 1
+    assert not window.save_button.instate(["disabled"])
+
+
+def test_play_through_window_and_reload_all_endings(window):
+    click(window, "Neues Abenteuer", "Gemeinsam frühstücken", "Im Versteck bleiben")
+    click(window, "Das Haus verlassen", "Zu Leika gehen", "„Dann gehen wir")
+    assert window.scene_label.winfo_viewable()
+    before = window.story.get("1.0", "end")
+    click(window, "Speichern", "Zurück")
+    assert window.story.get("1.0", "end") == before
+    click(window, "Speichern", "Slot 1", "Zum Titel", "Spielstand laden", "Slot 1")
+    click(window, "Die Spur aufnehmen")
+    travel(window, "Grauholz")
+    click(window, "Dungeon")
+    assert window.save_button.instate(["disabled"])
+    click(window, "Fliehen")
+    # Erst die Königin, dann die Quest auf dem Markt.
+    travel(window, "Dorfmarkt", "Finsterwald")
+    click(window, "Erkunden")
+    win(window, "Spinnenkönigin")
+    travel(window, "Dorfmarkt")
+    click(window, "Erkunden", "Dem Händler zuerst helfen", "Zum Finsterwald aufbrechen")
+    travel(window, "Finsterwald")
+    assert window.scene_label.winfo_viewable()
+    click(window, "„Dann beschützen", "Ausrüstung", "Spinnenfänger-Halsband", "Zurück")
+    travel(window, "Hundewacht", "Rettungs-Hundehütte")
+    click(window, "Heilkräuter für Jack", "Quest abgeben", "Heilkraut übergeben")
+    assert window.scene_label.winfo_viewable()
+    assert persistence.load_slot("autosave").story.current_node == "jack_recruit"
+    click(window, "Jack im Team")
+    travel(window, "Hundewacht", "Finsterwald", "Waldbaumhaus")
+    assert window.scene_label.winfo_viewable()
+    click(window, "Neben ihm warten", "Rasten & speichern", "Speichern", "Slot 2")
+    click(window, "Zum Titel", "Spielstand laden", "Slot 2")
+    assert "jack_memory_shared" in window.game.story.flags
+    travel(window, "Finsterwald", "Magierturm")
+    click(window, "Leo als Lehrer")
+    assert window.game.story.party == ["Leika", "Bruno", "Jack", "Leo"]
+    travel(window, "Finsterwald", "Hundewacht")
+    for destination, enemy, decision in [
+        ("Water-City", "Wächter des Heilsees", "Das Wegzeichen"),
+        ("Bootswacht", "Oger-Aufseher", "Das Wegzeichen"),
+        ("Wolkenstadt", "Dämonenhund", "Den Weg zum Säuresumpf"),
+        ("Säuresumpf", "Kaltklinge", "Kaltklinge den Befreiten"),
+        ("Feuerreich", "Höllenwache", None),
+    ]:
+        travel(window, destination)
+        click(window, "Erkunden")
+        win(window, enemy)
+        if decision:
+            click(window, decision)
+    travel(window, "Schlosstor")
+    click(window, "Den Drachen im Kampf")
+    win(window, "Willy")
+    click(window, "Das Tor zum Thronsaal")
+    travel(window, "Thronsaal")
+    click(window, "Den letzten Kampf")
+    win(window, "Hubertus Snickers")
+    click(window, "Speichern", "Slot 3")
+    for label, ending in [
+        ("Hubertus selbst", "revenge"),
+        ("Hubertus den befreiten", "justice"),
+        ("Seine Macht", "mercy"),
+    ]:
+        click(window, label, "Das Abenteuer beenden")
+        assert window.interaction_mode == "finished"
+        assert window.game.story.choices["final_choice"] == ending
+        assert window.save_button.instate(["disabled"])
+        click(window, "Zum Titel", "Spielstand laden", "Autosave")
+        assert window.interaction_mode == "finished"
+        click(window, "Zum Titel", "Spielstand laden", "Slot 3")
+
+
+def test_full_inventory_does_not_hide_navigation(window):
+    click(window, "Neues Abenteuer")
+    game = window.game
+    game.story.complete = True
+    game.current_location = "Dorfbaumhaus"
+    game.player.level = 6
+    game.player.inventory = [f"Beute {i}" for i in range(game.player.inventory_capacity)]
+    window.show_game()
+    window.update()
+    assert "Beute 19" in window.status.get("1.0", "end")
+    assert window.status.yview()[1] < 1
+    click(window, "Inventar ausmisten", "Nächste Seite", "Nächste Seite", "Nächste Seite")
+    click(window, "Beute 19", "Zurück", "Speichern", "Slot 1", "Zum Titel")
+    assert "Beute 19" not in persistence.load_slot("slot-1").player.inventory
+
+
+def test_recovery_preview_and_report_after_primaries_are_lost(window):
+    click(window, "Neues Abenteuer", "Speichern", "Slot 1")
+    game = window.game
+    persistence.save_slot(game, "slot-1")
+    persistence.slot_path("slot-1").write_text("{}", encoding="utf-8")
+    click(window, "Zum Titel", "Spielstand laden", "Slot 1 (Sicherung)")
+    assert "Sicherung" in window.story.get("1.0", "end")
