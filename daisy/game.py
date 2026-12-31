@@ -197,11 +197,51 @@ class Game:
             quest.rewards_claimed = True
         return messages
 
-    def process_quest_event(self, objective_type: str, target: str) -> list[str]:
+    def reconcile_completed_objectives(self) -> list[str]:
+        """Gleicht eindeutige einmalige Kampfziele mit belegten früheren Siegen ab."""
+
+        messages = []
+        if not self.player.is_alive:
+            return messages
+        for quest_id, quest in self.story.quests.items():
+            if quest.completed or quest.objective_type != "defeat_enemy" or quest.target != 1:
+                continue
+            target = quest.objective_target
+            matches = [
+                location
+                for location in self.locations.values()
+                if location.enemy and location.enemy.name == target
+            ]
+            # Gleiche Namen bei wiederholbaren Begegnungen sind nicht eindeutig.
+            if len(matches) != 1 or any(
+                encounter.name == target
+                for location in self.locations.values()
+                for encounter in location.encounters
+            ):
+                continue
+            location = matches[0]
+            if quest.objective_location and quest.objective_location != location.name:
+                continue
+            enemy = location.enemy
+            if (
+                f"defeated:{target}" in self.story.flags
+                or self.player.defeated_enemies.get(target, 0) > 0
+                or (enemy.victory_processed and not enemy.is_alive)
+            ):
+                # Normalisiert auch alte Nachweise für die nachfolgenden Storytrigger.
+                self.story.flags.add(f"defeated:{target}")
+                messages.extend(self.advance_quest(quest_id, complete=True))
+        return messages
+
+    def process_quest_event(
+        self, objective_type: str, target: str, *, selected_quest: str | None = None
+    ) -> list[str]:
         """Wendet ein Gameplay-Ereignis auf passende aktive Quests an."""
 
         messages: list[str] = []
         for quest_id, quest in self.story.quests.items():
+            if selected_quest is not None and quest_id != selected_quest:
+                continue
             if quest.completed or quest.objective_type != objective_type:
                 continue
             target_matches = quest.objective_target == target
@@ -363,7 +403,9 @@ class Game:
         quest = self.story.quests.get(quest_id)
         if not quest or (quest_id, quest) not in self.available_quest_turn_ins():
             return ["Diese Quest kann hier gerade nicht abgegeben werden."]
-        return self.process_quest_event("deliver_item", quest.objective_target or "")
+        return self.process_quest_event(
+            "deliver_item", quest.objective_target or "", selected_quest=quest_id
+        )
 
     def activate_story_for_location(self) -> bool:
         return StoryEngine(self).activate_location_trigger()
@@ -459,10 +501,7 @@ class Game:
             elif choice == "4":
                 self._show_stats(output)
             elif choice == "5":
-                from .persistence import save_game
-
-                save_game(self)
-                output("Spielstand gespeichert.")
+                self._save_safely(output)
             elif choice == "6":
                 output("Daisy setzt ihr Abenteuer später fort.")
                 return
@@ -585,10 +624,19 @@ class Game:
         if healed is None:
             output("Daisy kann nur in einem sicheren Baumhaus rasten.")
             return
+        output(f"Daisy ruht sich aus und heilt {healed} LP.")
+        self._save_safely(output)
+
+    def _save_safely(self, output: Output) -> bool:
         from .persistence import save_game
 
-        save_game(self)
-        output(f"Daisy ruht sich aus, heilt {healed} LP und speichert das Abenteuer.")
+        try:
+            save_game(self)
+        except (OSError, TypeError, ValueError) as error:
+            output(f"Speichern fehlgeschlagen: {error}")
+            return False
+        output("Spielstand gespeichert.")
+        return True
 
     def _discard_menu(self, input_fn: Input, output: Output) -> None:
         if not self.location.safe_haven:
@@ -766,18 +814,27 @@ class Game:
             self._run_story(input_fn, output)
 
 
-def main() -> None:
+def main(input_fn: Input = input, output: Output = print) -> None:
     """Startet ein neues Spiel oder lädt den lokalen Spielstand."""
 
     from .persistence import DEFAULT_SAVE_FILE, load_game
     from .world import create_game
 
-    if DEFAULT_SAVE_FILE.exists():
-        choice = input("1. Neues Spiel  2. Spiel laden\n> ").strip()
-        game = load_game() if choice == "2" else create_game()
-    else:
-        game = create_game()
-    game.run()
+    while True:
+        choice = (
+            input_fn("1. Neues Spiel  2. Spiel laden\n> ").strip()
+            if DEFAULT_SAVE_FILE.exists()
+            else "1"
+        )
+        try:
+            game = load_game() if choice == "2" else create_game()
+        except (OSError, TypeError, ValueError, KeyError) as error:
+            output(f"Das Abenteuer konnte nicht geladen werden: {error}")
+            if choice != "2":
+                return
+            continue
+        game.run(input_fn, output)
+        return
 
 
 if __name__ == "__main__":

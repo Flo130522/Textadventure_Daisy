@@ -89,3 +89,11 @@ def test_string_inventory_supports_optional_equipment_metadata():
     assert daisy.equip("Spinnenfänger-Halsband")
     assert daisy.equipment == {"collar": "Spinnenfänger-Halsband"}
     assert daisy.equipment_defense_bonus == 2
+
+
+def test_reported_damage_is_capped_at_remaining_health():
+    daisy = Character("Daisy", "Dackel-Mix", "Nahkampf", health=3)
+    enemy = Enemy("Ziel", health=4, attack_power=1)
+
+    assert daisy.take_damage(20) == 3
+    assert enemy.take_damage(20) == 4

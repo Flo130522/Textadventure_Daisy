@@ -12,7 +12,7 @@ from daisy.persistence import (
     save_game,
     save_slot,
 )
-from daisy.story import StoryEngine
+from daisy.story import QuestState, StoryEngine
 from daisy.world import create_game
 
 
@@ -137,13 +137,22 @@ def test_load_removes_equipment_that_is_not_in_inventory(tmp_path):
 
 def test_all_current_state_fields_survive_round_trip(tmp_path):
     game = create_game()
+    game.player.health = 7
+    game.player.level = 3
+    game.player.experience = 41
     game.player.inventory.append("Runenhalsband")
     game.player.equip("Runenhalsband")
     game.player.statuses["Vergiftung"] = 2
     game.story.party = ["Leika", "Jack"]
     game.story.friendship = {"Leika": 4, "Jack": 5}
     game.story.flags.add("integration-test")
-    game.locations["Finsterwald"].enemy.statuses["Verteidigung"] = 1
+    StoryEngine(game).choose("breakfast")
+    game.story.quests["integration-quest"] = QuestState(
+        "Halbfertige Aufgabe", "Persistenztest", progress=1, target=2
+    )
+    enemy = game.locations["Finsterwald"].enemy
+    enemy.health -= 13
+    enemy.statuses["Verteidigung"] = 1
     save_file = tmp_path / "complete-state.json"
 
     save_game(game, save_file)

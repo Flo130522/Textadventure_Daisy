@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import sys
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -21,6 +21,7 @@ from .models import (
     item_definition,
 )
 from .story import QuestState, StoryEngine, StoryState, load_story
+from .validation import validate_json
 
 if TYPE_CHECKING:
     from .game import Game
@@ -82,65 +83,55 @@ def autosave(game: Game, directory: Path | None = None) -> Path:
 
 
 def available_saves(directory: Path | None = None) -> list[SaveMetadata]:
-    """Liefert gültige Slot-Vorschauen; kaputte Dateien blockieren das Menü nicht."""
-
+    """Nur tatsächlich ladbare Saves oder deren gültige Rettungskopie anzeigen."""
     result = []
     for slot in ("autosave", *MANUAL_SLOTS):
         path = slot_path(slot, directory)
-        readable_path = path if path.exists() else _backup_path(path)
-        if not readable_path.exists():
-            continue
-        try:
-            data = json.loads(readable_path.read_text(encoding="utf-8"))
-            result.append(
-                SaveMetadata(
-                    slot=slot,
-                    path=path,
-                    location=str(data["current_location"]),
-                    level=int(data["player"]["level"]),
-                    chapter=str(data.get("story", {}).get("chapter", "Altes Abenteuer")),
-                    modified=datetime.fromtimestamp(readable_path.stat().st_mtime),
-                )
-            )
-        except (OSError, TypeError, ValueError, KeyError, json.JSONDecodeError):
-            backup = _backup_path(path)
-            if readable_path == backup or not backup.exists():
-                continue
+        for candidate in (path, _backup_path(path)):
             try:
-                data = json.loads(backup.read_text(encoding="utf-8"))
+                game = load_game(candidate)
                 result.append(
                     SaveMetadata(
                         slot=slot,
                         path=path,
-                        location=str(data["current_location"]),
-                        level=int(data["player"]["level"]),
-                        chapter=str(data.get("story", {}).get("chapter", "Altes Abenteuer")),
-                        modified=datetime.fromtimestamp(backup.stat().st_mtime),
+                        location=game.current_location,
+                        level=game.player.level,
+                        chapter=game.story.chapter,
+                        modified=datetime.fromtimestamp(candidate.stat().st_mtime),
                     )
                 )
-            except (OSError, TypeError, ValueError, KeyError, json.JSONDecodeError):
+            except (OSError, TypeError, ValueError, KeyError, OverflowError):
                 continue
+            break
     return result
 
 
 def save_game(game: Game, path: Path = DEFAULT_SAVE_FILE) -> None:
-    """Speichert den vollständigen veränderlichen Spielzustand."""
-
+    """Ersetzt Primärdatei und gültige Rettungskopie jeweils atomar."""
+    data = _game_to_dict(game)
+    _validate_save_structure(data)
+    _validate_loaded_game(game)
+    payload = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(
-        json.dumps(_game_to_dict(game), ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    # Das vorherige, erfolgreich lesbare Save bleibt als Rettungskopie erhalten.
-    if path.exists():
-        try:
-            existing = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(existing, dict):
-                shutil.copy2(path, _backup_path(path))
-        except (OSError, json.JSONDecodeError):
-            pass
-    temporary.replace(path)
+    backup = _backup_path(path)
+    backup_temporary = backup.with_suffix(backup.suffix + ".tmp")
+    try:
+        temporary.write_text(payload, encoding="utf-8")
+        if path.exists():
+            try:
+                # Erst prüfen, dann die Originalbytes sichern, ohne Migration zu schreiben.
+                load_game(path)
+            except (TypeError, ValueError, KeyError):
+                pass
+            else:
+                backup_temporary.write_bytes(path.read_bytes())
+                backup_temporary.replace(backup)
+        temporary.replace(path)
+    finally:
+        for candidate in (temporary, backup_temporary):
+            with suppress(OSError):
+                candidate.unlink(missing_ok=True)
 
 
 def _backup_path(path: Path) -> Path:
@@ -155,6 +146,7 @@ def load_game(path: Path = DEFAULT_SAVE_FILE) -> Game:
     raw_data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw_data, dict):
         raise TypeError("Der Spielstand muss ein JSON-Objekt sein.")
+    _validate_save_structure(raw_data)
     data = _migrate_save(raw_data)
     player_data = dict(data["player"])
     player_data["attacks"] = [
@@ -185,6 +177,8 @@ def load_game(path: Path = DEFAULT_SAVE_FILE) -> Game:
         story=_story_from_dict(data.get("story")),
     )
     _validate_loaded_game(game)
+    game.story.party = list(dict.fromkeys(game.story.party))
+    game.reconcile_completed_objectives()
     return game
 
 
@@ -322,7 +316,7 @@ def _migrate_save(data: dict[str, Any]) -> dict[str, Any]:
     """Ergänzt ausschließlich Felder, die alten Spielständen fehlen."""
 
     version = data.get("save_version", 1)
-    if not isinstance(version, int) or version < 1 or version > SAVE_VERSION:
+    if type(version) is not int or version < 1 or version > SAVE_VERSION:
         raise ValueError(f"Nicht unterstützte Savegame-Version: {version}")
     if "player" not in data or "locations" not in data or "current_location" not in data:
         raise ValueError("Der Spielstand enthält nicht alle erforderlichen Kerndaten.")
@@ -333,8 +327,27 @@ def _migrate_save(data: dict[str, Any]) -> dict[str, Any]:
     return migrated
 
 
+def _validate_save_structure(data: dict[str, Any]) -> None:
+    from .game import Game
+
+    if not isinstance(data, dict):
+        raise TypeError("Der Spielstand muss ein JSON-Objekt sein.")
+    version = data.get("save_version", 1)
+    if type(version) is not int or not 1 <= version <= SAVE_VERSION:
+        raise ValueError(f"Nicht unterstützte Savegame-Version: {version}")
+    payload = {key: value for key, value in data.items() if key != "save_version"}
+    validate_json(payload, Game, "Spielstand")
+
+
 def _validate_loaded_game(game: Game) -> None:
     player = game.player
+    if game.current_location not in game.locations:
+        raise ValueError("Der aktuelle Ort existiert nicht im Spielstand.")
+    if player.attack_power < 0 or player.experience < 0:
+        raise ValueError("Der Spielstand enthält ungültige Spielerwerte.")
+    for values in (player.statuses, player.defeated_enemies, game.story.friendship):
+        if any(not name or amount < 0 for name, amount in values.items()):
+            raise ValueError("Der Spielstand enthält ungültige Status- oder Fortschrittswerte.")
     if player.level < 1 or player.max_health < 1 or not 0 <= player.health <= player.max_health:
         raise ValueError("Der Spielstand enthält ungültige Spielerwerte.")
     if not all(isinstance(item, str) and item for item in player.inventory):
@@ -342,6 +355,8 @@ def _validate_loaded_game(game: Game) -> None:
     if any(name != location.name for name, location in game.locations.items()):
         raise ValueError("Ortsschlüssel und Ortsnamen im Spielstand stimmen nicht überein.")
     for location in game.locations.values():
+        if location.required_level < 1:
+            raise ValueError(f"Ungültiges Mindestlevel: {location.name}")
         unknown = set(location.connections) - game.locations.keys()
         if unknown:
             raise ValueError(f"Unbekannte Verbindung im Spielstand: {sorted(unknown)}")
@@ -352,13 +367,53 @@ def _validate_loaded_game(game: Game) -> None:
             or location.enemy.attack_power < 0
         ):
             raise ValueError(f"Ungültige Gegnerwerte im Spielstand: {location.name}")
+        if location.enemy:
+            enemy = location.enemy
+            if (
+                enemy.experience_reward < 0
+                or enemy.heal_power < 0
+                or enemy.behavior not in {"aggressive", "tactical", "boss"}
+                or not 0 <= enemy.effect_chance <= 1
+                or enemy.effect_duration < 0
+                or (enemy.phase_threshold is not None and not 0 < enemy.phase_threshold <= 1)
+                or any(value < 0 for value in enemy.statuses.values())
+            ):
+                raise ValueError(f"Ungültige Gegnerregeln im Spielstand: {location.name}")
+        if any(
+            encounter.base_health < 1
+            or encounter.base_attack < 0
+            or encounter.base_experience < 0
+            or not 0 <= encounter.effect_chance <= 1
+            or encounter.effect_duration < 0
+            for encounter in location.encounters
+        ):
+            raise ValueError(f"Ungültige Begegnung im Spielstand: {location.name}")
+    if any(
+        not 0 <= attack.effect_chance <= 1 or attack.effect_duration < 0
+        for attack in player.attacks
+    ):
+        raise ValueError("Ungültige Attackenregeln im Spielstand.")
     known_nodes = load_story()
     if game.story.current_node not in known_nodes:
         raise ValueError(f"Unbekannter Storyknoten im Spielstand: {game.story.current_node}")
     if not game.story.complete and not StoryEngine(game, nodes=known_nodes).available_choices:
         raise ValueError("Der Spielstand befindet sich in einem Storyknoten ohne gültige Auswahl.")
-    game.story.party = list(dict.fromkeys(game.story.party))
     for quest in game.story.quests.values():
+        if quest.reward_experience < 0 or quest.kind not in {"main", "side", "personal"}:
+            raise ValueError("Ungültige Questbelohnung oder ungültiger Questtyp.")
+        if quest.objective_type not in {None, "visit_location", "deliver_item", "defeat_enemy"}:
+            raise ValueError("Unbekanntes Questziel im Spielstand.")
+        if bool(quest.objective_type) != bool(quest.objective_target):
+            raise ValueError("Unvollständiges Questziel im Spielstand.")
+        if quest.objective_location and quest.objective_location not in game.locations:
+            raise ValueError("Unbekannter Questort im Spielstand.")
+        if (
+            quest.objective_type == "visit_location"
+            and quest.objective_target not in game.locations
+        ):
+            raise ValueError("Unbekanntes Besuchsziel im Spielstand.")
+        if quest.rewards_claimed and not quest.completed:
+            raise ValueError("Aktive Quest mit bereits abgeholter Belohnung.")
         if quest.target < 1 or not 0 <= quest.progress <= quest.target:
             raise ValueError("Der Spielstand enthält ungültigen Questfortschritt.")
         if quest.status not in {"active", "completed"}:

@@ -272,6 +272,24 @@ def test_enemy_victory_advances_matching_data_driven_quest():
     assert any("Quest abgeschlossen: Jagd" in message for message in messages)
 
 
+def test_quest_started_after_matching_victory_reconciles_existing_progress():
+    game = create_game()
+    game.current_location = "Finsterwald"
+    spider = game.location.enemy
+    assert spider is not None
+    spider.health = 0
+    game.complete_victory(spider)
+    game.story.current_node = "forest_mission"
+    game.story.complete = False
+
+    messages = StoryEngine(game).choose("accept")
+
+    quest = game.story.quests["clear_spider_nest"]
+    assert quest.completed
+    assert quest.rewards_claimed
+    assert any("Quest abgeschlossen" in message for message in messages)
+
+
 def test_quest_summary_explains_the_next_objective_in_german():
     game = create_game()
     game.story.quests["delivery"] = QuestState(
@@ -360,7 +378,7 @@ def test_current_story_references_existing_scene_images():
     )
 
 
-def test_jacks_optional_backpack_memory_deepens_trust_once():
+def test_jacks_optional_backpack_memory_deepens_trust_once(tmp_path):
     game = create_game()
     game.story.complete = True
     game.story.flags.update({"bruno_joined", "jack_joined"})
@@ -379,7 +397,13 @@ def test_jacks_optional_backpack_memory_deepens_trust_once():
     assert game.story.friendship_level("Jack") == 2
     assert "Starke Medizin" in game.story.friendship_perks("Jack")
     assert any("Freundschaft mit Jack: Stufe 2" in message for message in messages)
+
     assert not game.activate_story_for_location()
+    save_file = tmp_path / "after-jack-memory.json"
+    save_game(game, save_file)
+    loaded = load_game(save_file)
+
+    assert not loaded.activate_story_for_location()
 
 
 def test_revenge_choice_after_kaltklinge_has_its_own_consequence():
