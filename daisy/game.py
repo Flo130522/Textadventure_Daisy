@@ -141,6 +141,21 @@ class Game:
         self.location.items = remaining
         return found
 
+    def _damage_bounds(self, attack: Attack) -> tuple[int, int]:
+        spread = 5 if attack.name == "Sprung" else 3
+        base = (
+            self.player.attack_power
+            + attack.power
+            + self._team_attack_bonus()
+            + self.player.equipment_attack_bonus
+        )
+        return base - spread, base + spread
+
+    def attack_preview(self, attack: Attack) -> str:
+        """Schaden vor gegnerischer Verteidigung und verbleibenden LP."""
+        low, high = self._damage_bounds(attack)
+        return f"{max(1, low)}–{max(1, high)} Schaden"
+
     def attack(
         self,
         enemy: Enemy,
@@ -154,16 +169,8 @@ class Game:
         self._apply_player_status_tick()
         if not self.player.is_alive:
             return 0
-        spread = 5 if selected_attack.name == "Sprung" else 3
-        variation = generator.randint(-spread, spread)
-        damage = max(
-            1,
-            self.player.attack_power
-            + selected_attack.power
-            + variation
-            + self._team_attack_bonus()
-            + self.player.equipment_attack_bonus,
-        )
+        low, high = self._damage_bounds(selected_attack)
+        damage = max(1, generator.randint(low, high))
         if enemy.statuses.pop("Verteidigung", 0):
             damage = max(1, damage // 2)
         dealt = enemy.take_damage(damage)
@@ -859,7 +866,9 @@ class Game:
 
     def _choose_attack(self, input_fn: Input, output: Output) -> Attack | None:
         for number, attack in enumerate(self.player.attacks, start=1):
-            output(f"{number}. {attack.name} – {attack.description}")
+            output(
+                f"{number}. {attack.name} – {self.attack_preview(attack)} · {attack.description}"
+            )
         choice = input_fn("Attacke: ").strip()
         if not _valid_selection(choice, len(self.player.attacks)):
             output("Unbekannte Attacke.")

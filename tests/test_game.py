@@ -393,3 +393,30 @@ def test_group_battle_rewards_every_defeated_enemy():
     assert game.player.defeated_enemies == {"Ratte A": 1, "Ratte B": 1}
     assert any("Ratte A wurde besiegt" in message for message in messages)
     assert any("Ratte B wurde besiegt" in message for message in messages)
+
+
+def test_attack_preview_matches_team_equipment_and_damage_before_defense():
+    game = create_game()
+    game.story.party = ["Leika"]
+    game.story.friendship["Leika"] = 2
+    game.player.inventory = ["Runenhalsband"]
+    game.player.equip("Runenhalsband")
+    bite, jump, bark = game.player.attacks
+    assert game.attack_preview(bite) == "21–27 Schaden"
+    assert game.attack_preview(jump) == "24–34 Schaden"
+    assert game.attack_preview(bark) == "18–24 Schaden"
+    enemy = Enemy("Ziel", 5000, 0)
+    hits = {game.attack(enemy, random.Random(i), jump) for i in range(100)}
+    assert hits == set(range(24, 35))
+
+
+def test_weakening_lasts_for_two_damaging_hits():
+    plain = create_game()
+    weakened = create_game()
+    enemy = Enemy("Wolf", 50, 12, statuses={"Geschwächt": 2})
+    control = Enemy("Wolf", 50, 12)
+    for difference in (4, 4, 0):
+        normal = plain.enemy_attack(control, random.Random(7))
+        reduced = weakened.enemy_attack(enemy, random.Random(7))
+        assert normal - reduced == difference
+    assert "Geschwächt" not in enemy.statuses

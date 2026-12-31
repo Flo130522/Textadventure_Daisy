@@ -509,13 +509,9 @@ class StoryEngine:
         state.flags.update(effects.get("flags", []))
         if chapter := effects.get("chapter"):
             state.chapter = chapter
-        if item := effects.get("add_item"):
-            if self.game.player.add_item(item):
-                messages.append(f"Erhalten: {item}")
-            else:
-                self.game.location.items.append(item)
-                messages.append(f"Inventar voll – {item} liegt am Ort bereit.")
-        for item in effects.get("add_items", []):
+        items = [effects["add_item"]] if "add_item" in effects else []
+        items.extend(effects.get("add_items", []))
+        for item in items:
             if self.game.player.add_item(item):
                 messages.append(f"Erhalten: {item}")
             else:
