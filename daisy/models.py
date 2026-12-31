@@ -147,8 +147,9 @@ class Character:
 
     def take_damage(self, amount: int) -> int:
         damage = max(0, amount)
+        previous_health = self.health
         self.health = max(0, self.health - damage)
-        return damage
+        return previous_health - self.health
 
     def heal(self, amount: int) -> int:
         previous_health = self.health
@@ -238,8 +239,9 @@ class Enemy:
 
     def take_damage(self, amount: int) -> int:
         damage = max(0, amount)
+        previous_health = self.health
         self.health = max(0, self.health - damage)
-        return damage
+        return previous_health - self.health
 
 
 @dataclass(frozen=True)

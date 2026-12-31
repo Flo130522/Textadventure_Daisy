@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from .validation import validate_json
 
 if TYPE_CHECKING:
     from .game import Game
@@ -139,6 +142,7 @@ class StoryChoice:
     next_node: str
     effects: dict[str, Any] = field(default_factory=dict)
     conditions: ChoiceConditions = field(default_factory=ChoiceConditions)
+    starts_battle: bool = False
 
 
 @dataclass(frozen=True)
@@ -168,7 +172,7 @@ class StoryTrigger:
 
     def matches(self, game: Game) -> bool:
         state = game.story
-        if f"triggered:{self.id}" in state.flags:
+        if f"triggered:{self.id}" in state.flags or self.node in state.choices:
             return False
         if self.location != game.current_location or game.player.level < self.min_level:
             return False
@@ -202,16 +206,64 @@ class StoryGuidance:
         return self.conditions.matches(game)
 
 
+def validate_effects(effects: dict[str, Any], context: str) -> None:
+    if not isinstance(effects, dict):
+        raise TypeError(f"Effekte müssen ein Objekt sein: {context}")
+    unknown = effects.keys() - KNOWN_EFFECTS
+    if unknown:
+        raise ValueError(f"Unbekannte Storyeffekte bei {context}: {sorted(unknown)}")
+    for key, value in effects.items():
+        where = f"{context}.{key}"
+        if key in {"flag", "chapter", "add_item", "join_party", "advance_quest", "complete_quest"}:
+            validate_json(value, str, where)
+            if not value.strip():
+                raise ValueError(f"Leerer Wert bei {where}")
+        elif key in {"flags", "add_items", "remove_items"}:
+            validate_json(value, list[str], where)
+            if any(not item.strip() for item in value):
+                raise ValueError(f"Leerer Eintrag bei {where}")
+        elif key in {"heal_full", "pacify_enemy", "finish_game"}:
+            validate_json(value, bool, where)
+        elif key == "friendship":
+            if not isinstance(value, dict) or set(value) != {"character", "points"}:
+                raise ValueError(f"Ungültige Freundschaft bei {where}")
+            validate_json(value["character"], str, where)
+            validate_json(value["points"], int, where)
+            if not value["character"].strip():
+                raise ValueError(f"Leerer Charakter bei {where}")
+        elif key == "start_quest":
+            if (
+                not isinstance(value, dict)
+                or not isinstance(value.get("id"), str)
+                or not value["id"]
+            ):
+                raise ValueError(f"Ungültige Quest bei {where}")
+            definition = {name: item for name, item in value.items() if name != "id"}
+            validate_json(definition, QuestState, where)
+            if set(definition) & {"status", "progress", "rewards_claimed"}:
+                raise ValueError(f"Questdefinition darf keinen Laufzustand vorgeben: {where}")
+            if value.get("target", 1) < 1 or value.get("reward_experience", 0) < 0:
+                raise ValueError(f"Ungültiges Questziel oder Questbelohnung bei {where}")
+
+
 def load_story(path: Path = STORY_FILE) -> dict[str, StoryNode]:
     """Lädt und validiert Storyknoten aus JSON."""
 
     data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise TypeError("Die Storydatei muss ein JSON-Objekt sein.")
     raw_nodes = data.get("nodes")
     if not isinstance(raw_nodes, list):
         raise TypeError("Die Storydatei benötigt eine Liste 'nodes'.")
 
     nodes: dict[str, StoryNode] = {}
     for raw_node in raw_nodes:
+        context = (
+            f"Storyknoten {raw_node.get('id', '?')}"
+            if isinstance(raw_node, dict)
+            else "Storyknoten"
+        )
+        validate_json(raw_node, StoryNode, context)
         choices = []
         for raw_choice in raw_node.get("choices", []):
             choice_data = dict(raw_choice)
@@ -220,13 +272,9 @@ def load_story(path: Path = STORY_FILE) -> dict[str, StoryNode]:
             conditions["excludes_flags"] = tuple(conditions.get("excludes_flags", []))
             choice_data["conditions"] = ChoiceConditions(**conditions)
             choice = StoryChoice(**choice_data)
-            if not isinstance(choice.effects, dict):
-                raise TypeError(f"Effekte müssen ein Objekt sein: {choice.id}")
-            unknown_effects = set(choice.effects) - KNOWN_EFFECTS
-            if unknown_effects:
-                raise ValueError(
-                    f"Unbekannte Storyeffekte bei {choice.id}: {sorted(unknown_effects)}"
-                )
+            validate_effects(choice.effects, f"{context}, Choice {choice.id}")
+            if choice.starts_battle and choice.next_node != "COMPLETE":
+                raise ValueError(f"Ein Kampf muss die Szene abschließen: {choice.id}")
             if choice.conditions.min_level < 1:
                 raise ValueError(f"Ungültiges Mindestlevel bei Entscheidung: {choice.id}")
             if any(level < 0 for level in choice.conditions.min_friendship.values()):
@@ -243,15 +291,6 @@ def load_story(path: Path = STORY_FILE) -> dict[str, StoryNode]:
                 raise ValueError(f"Ungültiges Questziel bei Entscheidung: {choice.id}")
             if quest and bool(quest.get("objective_type")) != bool(quest.get("objective_target")):
                 raise ValueError(f"Unvollständiges Questziel bei Entscheidung: {choice.id}")
-            if quest and (
-                not isinstance(quest.get("target", 1), int) or quest.get("target", 1) < 1
-            ):
-                raise ValueError(f"Ungültiges Questziel bei Entscheidung: {choice.id}")
-            if quest and (
-                not isinstance(quest.get("reward_experience", 0), int)
-                or quest.get("reward_experience", 0) < 0
-            ):
-                raise ValueError(f"Ungültige Quest-EP bei Entscheidung: {choice.id}")
             choices.append(choice)
         node = StoryNode(
             id=raw_node["id"],
@@ -311,6 +350,14 @@ def load_story(path: Path = STORY_FILE) -> dict[str, StoryNode]:
 
 def load_story_guidance(path: Path = STORY_FILE) -> tuple[StoryGuidance, ...]:
     data = json.loads(path.read_text(encoding="utf-8"))
+    nodes = load_story(path)
+    quest_ids = {
+        choice.effects["start_quest"]["id"]
+        for node in nodes.values()
+        for choice in node.choices
+        if "start_quest" in choice.effects
+    }
+    validate_json(data.get("guidance", []), list[StoryGuidance], "Storyhinweise")
     guidance = []
     seen_ids = set()
     for raw_item in data.get("guidance", []):
@@ -319,6 +366,13 @@ def load_story_guidance(path: Path = STORY_FILE) -> tuple[StoryGuidance, ...]:
         conditions["requires_flags"] = tuple(conditions.get("requires_flags", []))
         conditions["excludes_flags"] = tuple(conditions.get("excludes_flags", []))
         entry = StoryGuidance(**item, conditions=ChoiceConditions(**conditions))
+        if entry.conditions.min_level < 1 or any(
+            level < 0 for level in entry.conditions.min_friendship.values()
+        ):
+            raise ValueError(f"Ungültige Bedingung bei Storyhinweis: {entry.id}")
+        for quest_id in (entry.conditions.quest_active, entry.conditions.quest_completed):
+            if quest_id and quest_id not in quest_ids:
+                raise ValueError(f"Unbekannte Quest bei Storyhinweis {entry.id}: {quest_id}")
         if entry.id in seen_ids:
             raise ValueError(f"Doppelter Storyhinweis: {entry.id}")
         if not entry.text.strip():
@@ -344,6 +398,9 @@ def load_story_triggers(path: Path = STORY_FILE) -> tuple[StoryTrigger, ...]:
     """Lädt ortsbasierte Auslöser aus der Storydatei."""
 
     data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise TypeError("Die Storydatei muss ein JSON-Objekt sein.")
+    validate_json(data.get("triggers", []), list[StoryTrigger], "Storytrigger")
     triggers = []
     for source in data.get("triggers", []):
         raw_trigger = dict(source)
@@ -372,6 +429,22 @@ def load_story_triggers(path: Path = STORY_FILE) -> tuple[StoryTrigger, ...]:
     return tuple(triggers)
 
 
+# Nur mitgelieferte Definitionen teilen. Explizite Dateilader lesen immer neu.
+@cache
+def campaign_nodes() -> dict[str, StoryNode]:
+    return load_story()
+
+
+@cache
+def campaign_triggers() -> tuple[StoryTrigger, ...]:
+    return load_story_triggers()
+
+
+@cache
+def campaign_guidance() -> tuple[StoryGuidance, ...]:
+    return load_story_guidance()
+
+
 class StoryEngine:
     """Wendet Storyentscheidungen auf einen Spielstand an."""
 
@@ -382,8 +455,8 @@ class StoryEngine:
         triggers: tuple[StoryTrigger, ...] | None = None,
     ) -> None:
         self.game = game
-        self.nodes = nodes if nodes is not None else load_story()
-        self.triggers = triggers if triggers is not None else load_story_triggers()
+        self.nodes = nodes if nodes is not None else campaign_nodes()
+        self.triggers = triggers if triggers is not None else campaign_triggers()
 
     @property
     def current(self) -> StoryNode:
@@ -396,6 +469,8 @@ class StoryEngine:
         )
 
     def choose(self, choice_id: str) -> list[str]:
+        if self.game.phase() != "story":
+            raise ValueError("Im aktuellen Spielzustand ist keine Storyentscheidung möglich.")
         choice = next(
             (candidate for candidate in self.available_choices if candidate.id == choice_id),
             None,
@@ -403,6 +478,7 @@ class StoryEngine:
         if choice is None:
             raise ValueError(f"Unbekannte Storyentscheidung: {choice_id}")
 
+        validate_effects(choice.effects, f"{self.current.id}/{choice.id}")
         self.game.story.choices[self.current.id] = choice.id
         messages = self._apply_effects(choice.effects)
         if choice.next_node == "COMPLETE":
@@ -414,7 +490,7 @@ class StoryEngine:
     def activate_location_trigger(self) -> bool:
         """Aktiviert den ersten passenden, bisher ungenutzten Ortsauslöser."""
 
-        if not self.game.story.complete:
+        if self.game.phase() != "world":
             return False
         trigger = next((item for item in self.triggers if item.matches(self.game)), None)
         if trigger is None:
@@ -433,13 +509,9 @@ class StoryEngine:
         state.flags.update(effects.get("flags", []))
         if chapter := effects.get("chapter"):
             state.chapter = chapter
-        if item := effects.get("add_item"):
-            if self.game.player.add_item(item):
-                messages.append(f"Erhalten: {item}")
-            else:
-                self.game.location.items.append(item)
-                messages.append(f"Inventar voll – {item} liegt am Ort bereit.")
-        for item in effects.get("add_items", []):
+        items = [effects["add_item"]] if "add_item" in effects else []
+        items.extend(effects.get("add_items", []))
+        for item in items:
             if self.game.player.add_item(item):
                 messages.append(f"Erhalten: {item}")
             else:
@@ -477,6 +549,7 @@ class StoryEngine:
                     completion_text=quest.get("completion_text"),
                 )
                 messages.append(f"Neue Quest: {quest['title']}")
+                messages.extend(self.game.reconcile_completed_objectives())
         if quest_id := effects.get("complete_quest"):
             messages.extend(self.game.advance_quest(quest_id, complete=True))
         if quest_id := effects.get("advance_quest"):

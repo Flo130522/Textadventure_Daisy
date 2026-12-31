@@ -8,11 +8,13 @@ Neue Featureideen sind willkommen, werden aber getrennt von Blockern notiert.
 
 ## Vorbereitung
 
-1. Die Testperson startet `python run_gui.py` selbst.
+1. Bereite die [Installation](../README.md) und ein eigenes Testprofil ohne
+   persönliche Spielstände vor. Die Testperson startet `python run_gui.py` oder
+   die lokal bereitgestellte Windows-Testfassung selbst.
 2. Erkläre weder Steuerung noch Lösungsweg.
 3. Bitte sie, Erwartungen und Irritationen laut auszusprechen.
-4. Hilf nur, wenn sie ausdrücklich nicht mehr weiterkommt; notiere dann Ort,
-   sichtbare Aktionen und die benötigte Hilfe.
+4. Hilf nur, wenn sie ausdrücklich nicht mehr weiterkommt. Notiere dann den Ort,
+   die sichtbaren Aktionen und die benötigte Hilfe.
 
 ## Testauftrag
 
@@ -36,6 +38,21 @@ weiterspielen.
 - Trat ein Absturz, Softlock, doppelter Lohn oder verlorener Fortschritt auf?
 - Welche Passage fühlte sich zu langsam, zu leicht oder unfair an?
 - Welcher Storymoment blieb besonders positiv oder negativ hängen?
+
+## Zusatzrunde für die Testleitung
+
+Erst nach dem freien Durchlauf gezielt prüfen und protokollieren.
+
+- In einer Szene das Speichermenü öffnen, zurückgehen, speichern und neu laden.
+  Stehen wieder dieselben Antworten zur Wahl?
+- Den Markt einmal nur durchqueren und die Königin vor dem Auftrag besiegen.
+  Lässt sich Bruno anschließend gewinnen? Wie verständlich ist das neue Ziel?
+- Bei vollem Inventar und im kleinen Fenster die Navigation und längere Texte
+  prüfen. Im Kampf einen Rückzug erst abbrechen, dann bestätigen und neu laden.
+- Bei einer großen Reisegruppe, im Säuresumpf, im Feuerreich und vor Kaltklinge
+  jeweils LP, Ausrüstung, Gruppengröße, Heilung und Ausgang festhalten.
+- Wenn möglich ein Ende erreichen und den fertigen Autosave erneut öffnen.
+  Auf unerwartete Weltaktionen und doppelte Belohnungen achten.
 
 ## Einstufung
 

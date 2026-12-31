@@ -10,10 +10,23 @@ from dataclasses import dataclass, field
 from .combat import EnemyTurn
 from .combat import enemy_turn as resolve_enemy_turn
 from .models import Attack, Character, Enemy, Location, item_definition
-from .story import QuestState, StoryEngine, StoryState, load_story_guidance
+from .story import QuestState, StoryEngine, StoryState, campaign_guidance
 
 Input = Callable[[str], str]
 Output = Callable[[str], None]
+
+
+def _valid_selection(answer: str, count: int) -> bool:
+    # isdigit() akzeptiert auch Hochzahlen, die int() nicht verarbeiten kann.
+    return answer.isdecimal() and len(answer) <= len(str(count)) and 1 <= int(answer) <= count
+
+
+@dataclass(frozen=True)
+class ActionResult:
+    """Meldungen und gegebenenfalls der direkt anschließende Ortskampf."""
+
+    messages: list[str]
+    enemy: Enemy | None = None
 
 
 @dataclass
@@ -30,18 +43,81 @@ class Game:
     def location(self) -> Location:
         return self.locations[self.current_location]
 
+    @property
+    def over(self) -> bool:
+        return self.finished or not self.player.is_alive
+
+    def phase(self, *, in_battle: bool = False) -> str:
+        """Die Oberfläche hält nur die vorübergehende Kampfgruppe."""
+        if not self.player.is_alive:
+            return "defeat"
+        if self.finished:
+            return "finished"
+        if in_battle:
+            return "battle"
+        return "world" if self.story.complete else "story"
+
+    def choose_story(self, choice_id: str) -> ActionResult:
+        engine = StoryEngine(self)
+        node = engine.current
+        messages = engine.choose(choice_id)
+        choice = next(choice for choice in node.choices if choice.id == choice_id)
+        enemy = self.location.enemy
+        if choice.starts_battle and enemy and enemy.is_alive:
+            return ActionResult(messages, enemy)
+        return ActionResult(messages)
+
+    def start_journey(self, destination: str, rng: random.Random | None = None) -> list[Enemy]:
+        """Am Ziel haben Storyszenen Vorrang vor Zufallsbegegnungen."""
+        if self.phase() != "world" or not self.travel(destination):
+            return []
+        if (
+            not self.activate_story_for_location()
+            and self.location.encounters
+            and (rng or random).random() < 0.25
+        ):
+            return self.create_encounter_group(rng)
+        return []
+
+    def explore(self) -> ActionResult:
+        if self.phase() != "world":
+            return ActionResult([])
+        first_visit = not self.location.visited
+        self.location.visited = True
+        found = self.collect_items()
+        messages = []
+        if found:
+            messages.append("Gefunden: " + ", ".join(found))
+        elif first_visit:
+            messages.append("Daisy untersucht jeden Winkel, findet aber nichts.")
+        else:
+            messages.append("Daisy findet nichts Neues.")
+        if self.location.items:
+            messages.append("Inventar voll. Weitere Funde bleiben hier liegen.")
+        messages.extend(self.update_location_quests())
+        if self.activate_story_for_location():
+            return ActionResult(messages)
+        enemy = self.location.enemy
+        return ActionResult(messages, enemy if enemy and enemy.is_alive else None)
+
+    def submit_quest(self, quest_id: str) -> list[str]:
+        if self.phase() != "world":
+            return []
+        messages = self.turn_in_quest(quest_id)
+        quest = self.story.quests.get(quest_id)
+        if quest and quest.completed:
+            self.activate_story_for_location()
+        return messages
+
     def travel(self, destination: str) -> bool:
-        if destination not in self.location.connections:
-            return False
-        target = self.locations[destination]
-        if self.player.level < target.required_level:
-            return False
-        if not set(target.required_flags).issubset(self.story.flags):
+        if self.travel_block_reason(destination):
             return False
         self.current_location = destination
         return True
 
     def travel_block_reason(self, destination: str) -> str | None:
+        if self.over:
+            return "Das Abenteuer ist beendet."
         if destination not in self.location.connections:
             return "Dieses Ziel ist von hier aus nicht erreichbar."
         target = self.locations[destination]
@@ -53,6 +129,8 @@ class Game:
         return None
 
     def collect_items(self) -> list[str]:
+        if self.over:
+            return []
         found: list[str] = []
         remaining: list[str] = []
         for item in self.location.items:
@@ -63,27 +141,36 @@ class Game:
         self.location.items = remaining
         return found
 
+    def _damage_bounds(self, attack: Attack) -> tuple[int, int]:
+        spread = 5 if attack.name == "Sprung" else 3
+        base = (
+            self.player.attack_power
+            + attack.power
+            + self._team_attack_bonus()
+            + self.player.equipment_attack_bonus
+        )
+        return base - spread, base + spread
+
+    def attack_preview(self, attack: Attack) -> str:
+        """Schaden vor gegnerischer Verteidigung und verbleibenden LP."""
+        low, high = self._damage_bounds(attack)
+        return f"{max(1, low)}–{max(1, high)} Schaden"
+
     def attack(
         self,
         enemy: Enemy,
         rng: random.Random | None = None,
         attack: Attack | None = None,
     ) -> int:
+        if self.over or not enemy.is_alive:
+            return 0
         generator = rng or random
         selected_attack = attack or self.player.attacks[0]
         self._apply_player_status_tick()
         if not self.player.is_alive:
             return 0
-        spread = 5 if selected_attack.name == "Sprung" else 3
-        variation = generator.randint(-spread, spread)
-        damage = max(
-            1,
-            self.player.attack_power
-            + selected_attack.power
-            + variation
-            + self._team_attack_bonus()
-            + self.player.equipment_attack_bonus,
-        )
+        low, high = self._damage_bounds(selected_attack)
+        damage = max(1, generator.randint(low, high))
         if enemy.statuses.pop("Verteidigung", 0):
             damage = max(1, damage // 2)
         dealt = enemy.take_damage(damage)
@@ -95,6 +182,8 @@ class Game:
         return self.enemy_turn(enemy, rng).damage
 
     def enemy_turn(self, enemy: Enemy, rng: random.Random | None = None) -> EnemyTurn:
+        if self.over:
+            return EnemyTurn("inactive")
         return resolve_enemy_turn(
             self.player,
             enemy,
@@ -145,7 +234,9 @@ class Game:
     def complete_victory(self, enemy: Enemy) -> list[str]:
         """Verarbeitet Belohnungen und gibt passende Meldungen zurück."""
 
-        if enemy.is_alive or enemy.victory_processed:
+        if self.over or enemy.is_alive or enemy.victory_processed:
+            return []
+        if self.pacified(enemy):
             return []
         enemy.victory_processed = True
         messages = [f"{enemy.name} wurde besiegt!"]
@@ -173,7 +264,7 @@ class Game:
         """Aktualisiert eine Quest und vergibt ihre Belohnung genau einmal."""
 
         quest = self.story.quests.get(quest_id)
-        if quest is None or quest.completed:
+        if self.over or quest is None or quest.completed:
             return []
         completed = quest.advance(quest.target if complete else amount)
         if not completed:
@@ -197,11 +288,64 @@ class Game:
             quest.rewards_claimed = True
         return messages
 
-    def process_quest_event(self, objective_type: str, target: str) -> list[str]:
+    def pacified(self, enemy: Enemy) -> bool:
+        return enemy.name == "Willy" and "freed_willy" in self.story.flags
+
+    def victory_recorded(self, enemy: Enemy) -> bool:
+        """Beleg für einen festen Gegner. Null LP allein können auch Befreiung bedeuten."""
+        return (
+            f"defeated:{enemy.name}" in self.story.flags
+            or self.player.defeated_enemies.get(enemy.name, 0) > 0
+            or (enemy.victory_processed and not enemy.is_alive)
+        )
+
+    def reconcile_completed_objectives(self) -> list[str]:
+        """Einmalige Ziele nachtragen, ohne Kampfsiege oder Beute erneut zu vergeben."""
+        if self.over:
+            return []
+        fixed = [loc for loc in self.locations.values() if loc.enemy]
+        counts = Counter(loc.enemy.name for loc in fixed)
+        repeatable = {
+            template.name for loc in self.locations.values() for template in loc.encounters
+        }
+        defeated = {}
+        for location in fixed:
+            enemy = location.enemy
+            if counts[enemy.name] != 1 or enemy.name in repeatable:
+                continue
+            if not self.pacified(enemy) and self.victory_recorded(enemy):
+                self.story.flags.add(f"defeated:{enemy.name}")
+                enemy.health = 0
+                enemy.victory_processed = True
+                defeated[enemy.name] = location.name
+
+        messages = []
+        for quest_id, quest in self.story.quests.items():
+            if quest.completed or quest.target != 1:
+                continue
+            target = quest.objective_target
+            if quest.objective_type == "defeat_enemy":
+                place = defeated.get(target)
+            elif quest.objective_type == "visit_location":
+                location = self.locations.get(target)
+                place = target if location and location.visited else None
+            else:
+                continue
+            if place and (not quest.objective_location or quest.objective_location == place):
+                messages.extend(self.advance_quest(quest_id, complete=True))
+        return messages
+
+    def process_quest_event(
+        self, objective_type: str, target: str, *, selected_quest: str | None = None
+    ) -> list[str]:
         """Wendet ein Gameplay-Ereignis auf passende aktive Quests an."""
 
+        if self.over:
+            return []
         messages: list[str] = []
         for quest_id, quest in self.story.quests.items():
+            if selected_quest is not None and quest_id != selected_quest:
+                continue
             if quest.completed or quest.objective_type != objective_type:
                 continue
             target_matches = quest.objective_target == target
@@ -253,15 +397,35 @@ class Game:
     def primary_objective(self) -> str:
         """Kurzes nächstes Ziel für die ständig sichtbare Statusanzeige."""
 
+        if not self.player.is_alive:
+            return "Daisy wurde besiegt."
+        if self.finished:
+            return "Das Abenteuer ist abgeschlossen."
         turn_ins = self.available_quest_turn_ins()
         if turn_ins:
             _quest_id, quest = turn_ins[0]
-            return f"Übergib {quest.objective_target} für „{quest.title}“."
+            return f"„Quest abgeben“: {quest.objective_target} für „{quest.title}“ übergeben."
+        herbs = self.story.quests.get("gather_herbs_for_jack")
+        if herbs and not herbs.completed:
+            missing = herbs.target - herbs.progress
+            in_bag = self.player.inventory.count("Heilkraut")
+            if in_bag >= missing:
+                return "Bringe die Heilkräuter zu Jack in die Rettungs-Hundehütte."
+            return (
+                f"Noch {missing - in_bag}× Heilkraut für Jack. "
+                "Erkunde die Heilkräuterhöhle bei Hundewacht."
+            )
         guidance = next(
-            (item for item in load_story_guidance() if item.matches(self)),
+            (item for item in campaign_guidance() if item.matches(self)),
             None,
         )
         if guidance:
+            if (
+                guidance.destination == self.current_location
+                and self.location.enemy
+                and self.location.enemy.is_alive
+            ):
+                return f"„Erkunden“ wählen, um {self.location.enemy.name} herauszufordern."
             return guidance.text
         active = [quest for quest in self.story.quests.values() if not quest.completed]
         if not active:
@@ -363,7 +527,9 @@ class Game:
         quest = self.story.quests.get(quest_id)
         if not quest or (quest_id, quest) not in self.available_quest_turn_ins():
             return ["Diese Quest kann hier gerade nicht abgegeben werden."]
-        return self.process_quest_event("deliver_item", quest.objective_target or "")
+        return self.process_quest_event(
+            "deliver_item", quest.objective_target or "", selected_quest=quest_id
+        )
 
     def activate_story_for_location(self) -> bool:
         return StoryEngine(self).activate_location_trigger()
@@ -376,7 +542,7 @@ class Game:
     ) -> Enemy | None:
         """Erzeugt eine zum Spielerlevel passende Begegnung am aktuellen Ort."""
 
-        if not self.location.encounters:
+        if self.over or not self.location.encounters:
             return None
         generator = rng or random
         template = generator.choice(self.location.encounters)
@@ -393,13 +559,22 @@ class Game:
     ) -> list[Enemy]:
         """Erzeugt eine Gegnergruppe passend zur Größe von Daisys Team."""
 
-        if not self.location.encounters:
+        if self.over or not self.location.encounters:
             return []
         generator = rng or random
         team_size = 1 + len(self.story.party)
         enemy_count = generator.randint(1, team_size)
         enemies = [self.create_encounter(generator) for _ in range(enemy_count)]
         group = [enemy for enemy in enemies if enemy is not None]
+        # Daisy hat nur eine Aktion pro Runde. Ab drei Gegnern wachsen die
+        # gemeinsamen LP und die Angriffsstärke langsamer als die Gruppengröße.
+        if len(group) > 2:
+            # Freiwillige Dungeons bleiben gefährlicher als Reiseüberfälle.
+            weight = 5 if dungeon else 4
+            factor = weight / (weight + len(group) - 2)
+            for enemy in group:
+                enemy.health = enemy.max_health = max(1, round(enemy.health * factor))
+                enemy.attack_power = round(enemy.attack_power * factor)
         if dungeon and group and self.location.dungeon_loot:
             generator.choice(group).reward = generator.choice(self.location.dungeon_loot)
         return group
@@ -407,7 +582,7 @@ class Game:
     def rest(self) -> int | None:
         """Heilt Daisy an einem sicheren Rastplatz vollständig."""
 
-        if not self.location.safe_haven:
+        if self.over or not self.location.safe_haven:
             return None
         healed = self.player.heal(self.player.max_health)
         self.player.statuses.clear()
@@ -425,6 +600,8 @@ class Game:
         return amount
 
     def discard_block_reason(self, item: str) -> str | None:
+        if self.over:
+            return "Das Abenteuer ist beendet."
         if not self.location.safe_haven:
             return "Das Inventar lässt sich nur an einem sicheren Ort ausmisten."
         if item in self.player.equipment.values():
@@ -437,11 +614,10 @@ class Game:
         output("Das Abenteuer des Rache-Dackels")
         output("Daisy gegen Hubertus Snickers\n")
 
-        if not self.story.complete:
+        if self.phase() == "story":
             self._run_story(input_fn, output)
-            output("\nDie offene Welt ist nun verfügbar.")
 
-        while self.player.is_alive and not self.finished:
+        while self.phase() == "world":
             self._show_location(output)
             output(
                 "\n1. Erkunden  2. Reisen  3. Inventar  4. Status  "
@@ -459,10 +635,7 @@ class Game:
             elif choice == "4":
                 self._show_stats(output)
             elif choice == "5":
-                from .persistence import save_game
-
-                save_game(self)
-                output("Spielstand gespeichert.")
+                self._save_safely(output)
             elif choice == "6":
                 output("Daisy setzt ihr Abenteuer später fort.")
                 return
@@ -482,12 +655,14 @@ class Game:
             else:
                 output("Bitte wähle eine der angezeigten Nummern.")
 
-        if not self.player.is_alive:
+        if self.finished:
+            output("Das Abenteuer ist abgeschlossen.")
+        elif not self.player.is_alive:
             output("\nDaisy wurde besiegt. Doch ein Rache-Dackel gibt niemals endgültig auf!")
 
     def _run_story(self, input_fn: Input, output: Output) -> None:
         engine = StoryEngine(self)
-        while not self.story.complete:
+        while self.phase() == "story":
             node = engine.current
             choices = engine.available_choices
             if not choices:
@@ -499,16 +674,20 @@ class Game:
                 output(f"{number}. {choice.label}")
 
             answer = input_fn("> ").strip()
-            if not answer.isdigit() or not 1 <= int(answer) <= len(choices):
+            if not _valid_selection(answer, len(choices)):
                 output("Bitte wähle eine der angezeigten Nummern.")
                 continue
             selected = choices[int(answer) - 1]
-            for message in engine.choose(selected.id):
+            result = self.choose_story(selected.id)
+            for message in result.messages:
                 output(message)
+            if result.enemy:
+                self._battle(result.enemy, input_fn, output)
 
     def _show_location(self, output: Output) -> None:
         output(f"\n=== {self.location.name} ===")
         output(self.location.description)
+        output(f"Ziel: {self.primary_objective()}")
         output(f"Gesundheit: {self.player.health}/{self.player.max_health}")
 
     def _show_stats(self, output: Output) -> None:
@@ -529,25 +708,12 @@ class Game:
                 output(quest)
 
     def _explore(self, input_fn: Input, output: Output) -> None:
-        location = self.location
-        first_visit = not location.visited
-        location.visited = True
-        found = self.collect_items()
-
-        if found:
-            output("Gefunden: " + ", ".join(found))
-        elif first_visit:
-            output("Daisy untersucht jeden Winkel, findet aber nichts.")
-        else:
-            output("Hier gibt es im Moment nichts Neues zu entdecken.")
-
-        for message in self.update_location_quests():
+        result = self.explore()
+        for message in result.messages:
             output(message)
-        if location.enemy and location.enemy.is_alive:
-            self._battle(location.enemy, input_fn, output)
-            if not self.player.is_alive:
-                return
-        if self.activate_story_for_location():
+        if result.enemy:
+            self._battle(result.enemy, input_fn, output)
+        elif self.phase() == "story":
             self._run_story(input_fn, output)
 
     def _travel_menu(self, input_fn: Input, output: Output) -> None:
@@ -555,7 +721,7 @@ class Game:
         for number, name in enumerate(connections, start=1):
             output(f"{number}. {name}")
         choice = input_fn("Wohin? ").strip()
-        if not choice.isdigit() or not 1 <= int(choice) <= len(connections):
+        if not _valid_selection(choice, len(connections)):
             output("Dieses Reiseziel gibt es nicht.")
             return
         destination = connections[int(choice) - 1]
@@ -563,14 +729,12 @@ class Game:
         if reason:
             output(reason)
             return
-        self.travel(destination)
-        if self.activate_story_for_location():
+        enemies = self.start_journey(destination)
+        if self.phase() == "story":
             self._run_story(input_fn, output)
-        elif self.location.encounters and random.random() < 0.25:
-            enemies = self.create_encounter_group()
-            if enemies:
-                output("Auf dem Weg lauert Daisy eine Gegnergruppe auf.")
-                self._battle_group(enemies, input_fn, output)
+        elif enemies:
+            output("Auf dem Weg lauert Daisy eine Gegnergruppe auf.")
+            self._battle_group(enemies, input_fn, output)
 
     def _dungeon(self, input_fn: Input, output: Output) -> None:
         enemies = self.create_encounter_group(dungeon=True)
@@ -585,10 +749,19 @@ class Game:
         if healed is None:
             output("Daisy kann nur in einem sicheren Baumhaus rasten.")
             return
+        output(f"Daisy ruht sich aus und heilt {healed} LP.")
+        self._save_safely(output)
+
+    def _save_safely(self, output: Output) -> bool:
         from .persistence import save_game
 
-        save_game(self)
-        output(f"Daisy ruht sich aus, heilt {healed} LP und speichert das Abenteuer.")
+        try:
+            save_game(self)
+        except (OSError, TypeError, ValueError) as error:
+            output(f"Speichern fehlgeschlagen: {error}")
+            return False
+        output("Spielstand gespeichert.")
+        return True
 
     def _discard_menu(self, input_fn: Input, output: Output) -> None:
         if not self.location.safe_haven:
@@ -603,7 +776,7 @@ class Game:
         for number, item in enumerate(stacks, start=1):
             output(f"{number}. {item} ({self.player.inventory.count(item)}×)")
         choice = input_fn("Welchen Stapel zurücklassen? ").strip()
-        if not choice.isdigit() or not 1 <= int(choice) <= len(stacks):
+        if not _valid_selection(choice, len(stacks)):
             output("Dieser Stapel existiert nicht.")
             return
         item = stacks[int(choice) - 1]
@@ -640,7 +813,7 @@ class Game:
         choice = input_fn(prompt).strip()
         if allow_cancel and not choice:
             return None
-        if not choice.isdigit() or not 1 <= int(choice) <= len(consumables):
+        if not _valid_selection(choice, len(consumables)):
             output("Dieses Heilitem existiert nicht.")
             return None
         return consumables[int(choice) - 1]
@@ -662,7 +835,7 @@ class Game:
                 f"Verteidigung +{definition.defense_bonus}"
             )
         choice = input_fn("Welche Ausrüstung anlegen? ").strip()
-        if not choice.isdigit() or not 1 <= int(choice) <= len(equipment):
+        if not _valid_selection(choice, len(equipment)):
             output("Diese Ausrüstung existiert nicht.")
             return
         item = equipment[int(choice) - 1]
@@ -682,18 +855,22 @@ class Game:
         for number, (_quest_id, quest) in enumerate(turn_ins, start=1):
             output(f"{number}. {quest.title} – {quest.objective_target} übergeben")
         choice = input_fn("Welche Quest abgeben? ").strip()
-        if not choice.isdigit() or not 1 <= int(choice) <= len(turn_ins):
+        if not _valid_selection(choice, len(turn_ins)):
             output("Diese Quest kann nicht abgegeben werden.")
             return
         quest_id, _quest = turn_ins[int(choice) - 1]
-        for message in self.turn_in_quest(quest_id):
+        for message in self.submit_quest(quest_id):
             output(message)
+        if self.phase() == "story":
+            self._run_story(input_fn, output)
 
     def _choose_attack(self, input_fn: Input, output: Output) -> Attack | None:
         for number, attack in enumerate(self.player.attacks, start=1):
-            output(f"{number}. {attack.name} – {attack.description}")
+            output(
+                f"{number}. {attack.name} – {self.attack_preview(attack)} · {attack.description}"
+            )
         choice = input_fn("Attacke: ").strip()
-        if not choice.isdigit() or not 1 <= int(choice) <= len(self.player.attacks):
+        if not _valid_selection(choice, len(self.player.attacks)):
             output("Unbekannte Attacke.")
             return None
         return self.player.attacks[int(choice) - 1]
@@ -727,7 +904,7 @@ class Game:
                 target = active[0]
                 if len(active) > 1:
                     target_choice = input_fn("Ziel: ").strip()
-                    if not target_choice.isdigit() or not 1 <= int(target_choice) <= len(active):
+                    if not _valid_selection(target_choice, len(active)):
                         output("Dieses Ziel existiert nicht.")
                         continue
                     target = active[int(target_choice) - 1]
@@ -766,18 +943,35 @@ class Game:
             self._run_story(input_fn, output)
 
 
-def main() -> None:
+def main(input_fn: Input = input, output: Output = print) -> None:
     """Startet ein neues Spiel oder lädt den lokalen Spielstand."""
 
-    from .persistence import DEFAULT_SAVE_FILE, load_game
+    from .persistence import DEFAULT_SAVE_FILE, load_with_backup, save_exists
     from .world import create_game
 
-    if DEFAULT_SAVE_FILE.exists():
-        choice = input("1. Neues Spiel  2. Spiel laden\n> ").strip()
-        game = load_game() if choice == "2" else create_game()
-    else:
-        game = create_game()
-    game.run()
+    while True:
+        choice = (
+            input_fn("1. Neues Spiel  2. Spiel laden\n> ").strip()
+            if save_exists(DEFAULT_SAVE_FILE)
+            else "1"
+        )
+        try:
+            if choice == "2":
+                game, recovered = load_with_backup(DEFAULT_SAVE_FILE)
+                if recovered:
+                    output("Die Rettungskopie (.bak) wurde geladen.")
+            elif choice == "1":
+                game = create_game()
+            else:
+                output("Bitte wähle 1 oder 2.")
+                continue
+        except (OSError, TypeError, ValueError, KeyError) as error:
+            output(f"Das Abenteuer konnte nicht geladen werden: {error}")
+            if choice != "2":
+                return
+            continue
+        game.run(input_fn, output)
+        return
 
 
 if __name__ == "__main__":

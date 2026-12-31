@@ -1,0 +1,445 @@
+{
+  "player": {
+    "name": "Daisy",
+    "breed": "Rauhaardackel-Terrier-Mix",
+    "role": "Nahkampf-Spezialistin",
+    "max_health": 100,
+    "attack_power": 18,
+    "health": 100,
+    "inventory": [],
+    "attacks": [
+      {
+        "name": "Biss",
+        "power": 0,
+        "description": "Ein zuverlässiger Angriff.",
+        "effect": null,
+        "effect_chance": 0.0,
+        "effect_duration": 0
+      },
+      {
+        "name": "Sprung",
+        "power": 5,
+        "description": "Hoher Schaden; kann Gegner kurz lähmen.",
+        "effect": "Lähmung",
+        "effect_chance": 0.25,
+        "effect_duration": 1
+      },
+      {
+        "name": "Kampfbellen",
+        "power": -3,
+        "description": "Wenig Schaden; kann den Angriff des Gegners schwächen.",
+        "effect": "Geschwächt",
+        "effect_chance": 0.4,
+        "effect_duration": 2
+      }
+    ],
+    "level": 1,
+    "experience": 0,
+    "defeated_enemies": {},
+    "statuses": {}
+  },
+  "locations": {
+    "Zuhause": {
+      "name": "Zuhause",
+      "description": "Das zerstörte Elternhaus. Zwischen den Erinnerungen wächst langsam Daisys Entschlossenheit.",
+      "connections": [
+        "Grauholz"
+      ],
+      "items": [
+        "Heilkraut"
+      ],
+      "enemy": null,
+      "visited": false,
+      "required_level": 1,
+      "required_flags": [],
+      "encounters": [],
+      "dungeon_name": null
+    },
+    "Grauholz": {
+      "name": "Grauholz",
+      "description": "Das eingeschüchterte Dorf versucht, nach dem Überfall wieder auf die Pfoten zu kommen.",
+      "connections": [
+        "Zuhause",
+        "Dorfmarkt"
+      ],
+      "items": [],
+      "enemy": null,
+      "visited": false,
+      "required_level": 1,
+      "required_flags": [],
+      "encounters": [],
+      "dungeon_name": null
+    },
+    "Dorfmarkt": {
+      "name": "Dorfmarkt",
+      "description": "Händler flüstern über schwarze Mäntel und eine Spur in Richtung Finsterwald.",
+      "connections": [
+        "Grauholz",
+        "Finsterwald"
+      ],
+      "items": [
+        "Heilkraut",
+        "Karte des Finsterwalds"
+      ],
+      "enemy": null,
+      "visited": false,
+      "required_level": 1,
+      "required_flags": [],
+      "encounters": [],
+      "dungeon_name": null
+    },
+    "Finsterwald": {
+      "name": "Finsterwald",
+      "description": "Dichte Zweige verschlucken das Tageslicht. Zwischen den Bäumen lauert ein großes Spinnennest.",
+      "connections": [
+        "Dorfmarkt",
+        "Hundewacht",
+        "Magierturm"
+      ],
+      "items": [],
+      "enemy": {
+        "name": "Spinnenkönigin",
+        "health": 70,
+        "attack_power": 10,
+        "reward": "Seidenschlüssel",
+        "experience_reward": 110,
+        "max_health": 70,
+        "status_effect": "Vergiftung",
+        "effect_chance": 0.2,
+        "effect_duration": 2,
+        "statuses": {}
+      },
+      "visited": false,
+      "required_level": 1,
+      "required_flags": [],
+      "encounters": [
+        {
+          "name": "Waldwolf",
+          "base_health": 28,
+          "base_attack": 5,
+          "base_experience": 18,
+          "status_effect": null,
+          "effect_chance": 0.0,
+          "effect_duration": 0
+        },
+        {
+          "name": "Riesenspinne",
+          "base_health": 24,
+          "base_attack": 5,
+          "base_experience": 20,
+          "status_effect": "Vergiftung",
+          "effect_chance": 0.15,
+          "effect_duration": 2
+        }
+      ],
+      "dungeon_name": "Das Netzgewölbe"
+    },
+    "Magierturm": {
+      "name": "Magierturm",
+      "description": "Runen glimmen an den Wänden des Turms, in dem Leo seine Zauberexperimente durchführt.",
+      "connections": [
+        "Finsterwald"
+      ],
+      "items": [],
+      "enemy": null,
+      "visited": false,
+      "required_level": 2,
+      "required_flags": [
+        "jack_joined"
+      ],
+      "encounters": [],
+      "dungeon_name": null
+    },
+    "Hundewacht": {
+      "name": "Hundewacht",
+      "description": "Hinter der glänzenden Stadtmauer verbergen sich Kerker, Schuldner und Hubertus' Informanten.",
+      "connections": [
+        "Finsterwald",
+        "Rettungs-Hundehütte",
+        "Water-City"
+      ],
+      "items": [
+        "Heilkraut"
+      ],
+      "enemy": null,
+      "visited": false,
+      "required_level": 1,
+      "required_flags": [],
+      "encounters": [],
+      "dungeon_name": null
+    },
+    "Rettungs-Hundehütte": {
+      "name": "Rettungs-Hundehütte",
+      "description": "Jack versorgt hier Verletzte und Flüchtlinge aus Hubertus' Herrschaftsgebiet.",
+      "connections": [
+        "Hundewacht"
+      ],
+      "items": [],
+      "enemy": null,
+      "visited": false,
+      "required_level": 1,
+      "required_flags": [],
+      "encounters": [],
+      "dungeon_name": null
+    },
+    "Water-City": {
+      "name": "Water-City",
+      "description": "Eine schwimmende Stadt, deren heilender See von Hubertus' Wächtern kontrolliert wird.",
+      "connections": [
+        "Hundewacht",
+        "Bootswacht"
+      ],
+      "items": [],
+      "enemy": {
+        "name": "Wächter des Heilsees",
+        "health": 95,
+        "attack_power": 13,
+        "reward": "Wegzeichen des Wassers",
+        "experience_reward": 120,
+        "max_health": 95,
+        "status_effect": null,
+        "effect_chance": 0.0,
+        "effect_duration": 0,
+        "statuses": {}
+      },
+      "visited": false,
+      "required_level": 1,
+      "required_flags": [
+        "leo_joined"
+      ],
+      "encounters": [
+        {
+          "name": "Sumpfschnecke",
+          "base_health": 40,
+          "base_attack": 6,
+          "base_experience": 25,
+          "status_effect": "Vergiftung",
+          "effect_chance": 0.1,
+          "effect_duration": 2
+        },
+        {
+          "name": "See-Wächter",
+          "base_health": 38,
+          "base_attack": 8,
+          "base_experience": 28,
+          "status_effect": null,
+          "effect_chance": 0.0,
+          "effect_duration": 0
+        }
+      ],
+      "dungeon_name": "Die versunkenen Kanäle"
+    },
+    "Bootswacht": {
+      "name": "Bootswacht",
+      "description": "Das Erdreich muss Boote, Waffen und Vorräte für Hubertus' Armee herstellen.",
+      "connections": [
+        "Water-City",
+        "Wolkenstadt"
+      ],
+      "items": [],
+      "enemy": {
+        "name": "Oger-Aufseher",
+        "health": 120,
+        "attack_power": 15,
+        "reward": "Wegzeichen der Erde",
+        "experience_reward": 160,
+        "max_health": 120,
+        "status_effect": null,
+        "effect_chance": 0.0,
+        "effect_duration": 0,
+        "statuses": {}
+      },
+      "visited": false,
+      "required_level": 1,
+      "required_flags": [
+        "water_sign"
+      ],
+      "encounters": [
+        {
+          "name": "Goblin-Plünderer",
+          "base_health": 42,
+          "base_attack": 8,
+          "base_experience": 30,
+          "status_effect": null,
+          "effect_chance": 0.0,
+          "effect_duration": 0
+        },
+        {
+          "name": "Oger-Schmied",
+          "base_health": 58,
+          "base_attack": 9,
+          "base_experience": 36,
+          "status_effect": null,
+          "effect_chance": 0.0,
+          "effect_duration": 0
+        }
+      ],
+      "dungeon_name": "Die Ogerstollen"
+    },
+    "Wolkenstadt": {
+      "name": "Wolkenstadt",
+      "description": "Von der Stadt über den Wolken überwachen Dämonenhunde jeden Handelsweg.",
+      "connections": [
+        "Bootswacht",
+        "Säuresumpf"
+      ],
+      "items": [],
+      "enemy": {
+        "name": "Dämonenhund",
+        "health": 145,
+        "attack_power": 17,
+        "reward": "Wegzeichen des Himmels",
+        "experience_reward": 200,
+        "max_health": 145,
+        "status_effect": null,
+        "effect_chance": 0.0,
+        "effect_duration": 0,
+        "statuses": {}
+      },
+      "visited": false,
+      "required_level": 1,
+      "required_flags": [
+        "earth_sign"
+      ],
+      "encounters": [
+        {
+          "name": "Dämonenhund-Späher",
+          "base_health": 52,
+          "base_attack": 10,
+          "base_experience": 40,
+          "status_effect": null,
+          "effect_chance": 0.0,
+          "effect_duration": 0
+        },
+        {
+          "name": "Wolkenjäger",
+          "base_health": 46,
+          "base_attack": 11,
+          "base_experience": 42,
+          "status_effect": null,
+          "effect_chance": 0.0,
+          "effect_duration": 0
+        }
+      ],
+      "dungeon_name": "Der Sturmhorst"
+    },
+    "Säuresumpf": {
+      "name": "Säuresumpf",
+      "description": "Giftige Nebel liegen über dem letzten Weg zum Chihuahua-Höllenreich.",
+      "connections": [
+        "Wolkenstadt",
+        "Schlosstor"
+      ],
+      "items": [],
+      "enemy": {
+        "name": "Kaltklinge",
+        "health": 180,
+        "attack_power": 20,
+        "reward": "Schwarzer Torschlüssel",
+        "experience_reward": 250,
+        "max_health": 180,
+        "status_effect": "Vergiftung",
+        "effect_chance": 0.3,
+        "effect_duration": 3,
+        "statuses": {}
+      },
+      "visited": false,
+      "required_level": 1,
+      "required_flags": [
+        "sky_sign"
+      ],
+      "encounters": [
+        {
+          "name": "Sumpfschnecke",
+          "base_health": 58,
+          "base_attack": 11,
+          "base_experience": 46,
+          "status_effect": "Vergiftung",
+          "effect_chance": 0.2,
+          "effect_duration": 2
+        },
+        {
+          "name": "Kaltklingen-Schatten",
+          "base_health": 55,
+          "base_attack": 13,
+          "base_experience": 50,
+          "status_effect": null,
+          "effect_chance": 0.0,
+          "effect_duration": 0
+        }
+      ],
+      "dungeon_name": "Die Säurekatakomben"
+    },
+    "Schlosstor": {
+      "name": "Schlosstor",
+      "description": "Vor dem schwarzen Schloss wacht der gefesselte Beschützerdrache Willy.",
+      "connections": [
+        "Säuresumpf",
+        "Thronsaal"
+      ],
+      "items": [],
+      "enemy": {
+        "name": "Willy",
+        "health": 220,
+        "attack_power": 22,
+        "reward": null,
+        "experience_reward": 300,
+        "max_health": 220,
+        "status_effect": null,
+        "effect_chance": 0.0,
+        "effect_duration": 0,
+        "statuses": {}
+      },
+      "visited": false,
+      "required_level": 1,
+      "required_flags": [
+        "defeated:Kaltklinge"
+      ],
+      "encounters": [],
+      "dungeon_name": null
+    },
+    "Thronsaal": {
+      "name": "Thronsaal",
+      "description": "Am Ende des Höllenschlunds wartet Hubertus Snickers zwischen schwarzen Flammen.",
+      "connections": [
+        "Schlosstor"
+      ],
+      "items": [],
+      "enemy": {
+        "name": "Hubertus Snickers",
+        "health": 200,
+        "attack_power": 20,
+        "reward": null,
+        "experience_reward": 500,
+        "max_health": 200,
+        "status_effect": "Vergiftung",
+        "effect_chance": 0.25,
+        "effect_duration": 2,
+        "statuses": {}
+      },
+      "visited": false,
+      "required_level": 1,
+      "required_flags": [
+        "willy_resolved"
+      ],
+      "encounters": [],
+      "dungeon_name": null
+    }
+  },
+  "current_location": "Zuhause",
+  "finished": false,
+  "story": {
+    "current_node": "morning_father",
+    "chapter": "Prolog – Der letzte friedliche Morgen",
+    "complete": false,
+    "flags": [
+      "spoke_with_father"
+    ],
+    "choices": {
+      "prologue_morning": "father"
+    },
+    "friendship": {},
+    "party": [],
+    "quests": {}
+  }
+}

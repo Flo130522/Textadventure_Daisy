@@ -562,6 +562,7 @@
         },
         {
           "id": "fight",
+          "starts_battle": true,
           "label": "Den Drachen im Kampf überwinden",
           "next_node": "COMPLETE",
           "effects": {"flag": "chose_to_fight_willy"}
@@ -595,6 +596,7 @@
       "choices": [
         {
           "id": "fight",
+          "starts_battle": true,
           "label": "Den letzten Kampf beginnen",
           "next_node": "COMPLETE",
           "effects": {"flag": "final_battle_started"}
@@ -679,6 +681,36 @@
     }
   ],
   "guidance": [
+    {
+      "id": "investigate_market",
+      "text": "Reise über Grauholz zum Dorfmarkt und wähle dort „Erkunden“.",
+      "destination": "Dorfmarkt",
+      "conditions": {"quest_active": "trace_collectors"}
+    },
+    {
+      "id": "meet_trader",
+      "text": "Kehre zum Dorfmarkt zurück und wähle „Erkunden“.",
+      "destination": "Dorfmarkt",
+      "conditions": {"quest_completed": "trace_collectors", "excludes_flags": ["triggered:market_story", "bruno_joined"]}
+    },
+    {
+      "id": "hunt_spider",
+      "text": "Wähle im Finsterwald „Erkunden“, um die Spinnenkönigin zu stellen.",
+      "destination": "Finsterwald",
+      "conditions": {"quest_active": "clear_spider_nest"}
+    },
+    {
+      "id": "meet_bruno",
+      "text": "Suche Bruno im Finsterwald. Bist du schon dort, wähle „Erkunden“.",
+      "destination": "Finsterwald",
+      "conditions": {"quest_completed": "clear_spider_nest", "excludes_flags": ["bruno_joined"]}
+    },
+    {
+      "id": "recruit_jack",
+      "text": "Kehre zu Jack in die Rettungs-Hundehütte zurück und wähle „Erkunden“.",
+      "destination": "Rettungs-Hundehütte",
+      "conditions": {"quest_completed": "gather_herbs_for_jack", "excludes_flags": ["jack_joined"]}
+    },
     {
       "id": "find_jack",
       "text": "Reise zur Rettungs-Hundehütte in Hundewacht und suche nach Überlebenden.",
@@ -832,7 +864,7 @@
       "id": "willy_story",
       "location": "Schlosstor",
       "node": "willy_choice",
-      "excludes_flags": ["willy_resolved", "chose_to_fight_willy"]
+      "excludes_flags": ["willy_resolved", "chose_to_fight_willy", "defeated:Willy"]
     },
     {
       "id": "willy_battle_story",
@@ -845,7 +877,7 @@
       "id": "hubertus_intro",
       "location": "Thronsaal",
       "node": "hubertus_entrance",
-      "excludes_flags": ["final_battle_started"]
+      "excludes_flags": ["final_battle_started", "defeated:Hubertus Snickers"]
     },
     {
       "id": "hubertus_ending",
