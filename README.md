@@ -4,115 +4,81 @@ Ein storygetriebenes Text-RPG über Daisy, ihre Gefährten und den Weg zu
 Hubertus Snickers. Spielbar im Terminal oder in einer illustrierten
 Desktop-Oberfläche.
 
-## Aktueller Stand
+## Schnellstart
 
-Der spielbare Kern enthält:
-
-- eine vollständige Kampagne vom Überfall auf Grauholz bis zum Thronsaal,
-- drei unterschiedliche Enden durch Daisys letzte Entscheidung,
-- eine verbundene Welt mit neunzehn Orten und mehreren Reichen,
-- Reisen und Erkundung,
-- sichtbare Itemtypen, mehrere Heilitems und ein mit dem Level wachsendes Inventar,
-- wechselbare Halsbänder mit angezeigten Angriffs- und Verteidigungsboni,
-- geschützte Questgegenstände und geschützte ausgerüstete Items,
-- einen rundenbasierten Kampf mit Lähmung, Schwächung und Vergiftung,
-- Erfahrung, Level und Kampfstatistiken,
-- skalierende Zufallsbegegnungen und neun wiederholbare Dungeons mit Beute,
-- Gegnergruppen, deren Größe mit Daisys eigenem Team von eins bis vier wächst,
-- sichere Baumhäuser zum Rasten, Speichern und Ausmisten des Inventars,
-- drei manuelle Save-Slots, Autosave, Vorschau und Rettungskopie,
-- JSON-basierte Weltdaten und Spielstände,
-- eine vollständig datengetriebene Geschichte mit Entscheidungen,
-- bedingte Entscheidungen anhand von Flags, Quests, Party, Level und Freundschaft,
-- ein Questbuch mit Haupt-, Neben- und persönlichen Quests samt EP- und Itembelohnungen,
-- illustrierte Schlüsselmomente in der GUI, die direkt von Storyknoten referenziert werden,
-- Rekrutierungsquests für Leika, Bruno, Jack und Leo,
-- individuelle Freundschaftswerte und Team-Boni,
-- eine Lebensanzeige für Bosskämpfe,
-- automatische Zugangssperren durch Storyfortschritt und Level.
-
-Die früheren Experimente wurden aus dem aktuellen Projektstand entfernt. Sie
-bleiben vollständig über die Git-Historie und die alten Branches erhalten.
-
-## Voraussetzungen
-
-- Python 3.10 oder neuer
-
-Weitere Pakete werden für das Spiel nicht benötigt.
-
-## Spiel starten
-
-Grafische Desktop-Version:
+Für die Desktop-Version brauchst du Python ab 3.10 mit Tkinter und ein
+grafisches Fenster. Die Installation im Projektordner bringt Pillow für die
+Bilddarstellung mit. Eine virtuelle Umgebung ist empfehlenswert.
 
 ```bash
+python -m pip install .
 python run_gui.py
 ```
 
-Terminal-Version:
+Alternativ startet nach der Installation `daisy-gui` die Desktop-App.
+Mit `python -m tkinter` lässt sich prüfen, ob Tk verfügbar ist. Unter Linux
+gehört es je nach Distribution zum separaten Systempaket `python3-tk`.
+
+Im Terminal reicht zum Spielen aus dem Quellordner die Python-Standardbibliothek.
 
 ```bash
 python run_game.py
-```
-
-Alternativ:
-
-```bash
+# oder
 python -m daisy
 ```
 
-Im Spiel werden die verfügbaren Aktionen jeweils als Nummern angezeigt.
+## Unterwegs mit Daisy
 
-## Tests ausführen
+- **Geschichte.** Eine Kampagne mit 19 Orten, vier Quests und drei Enden.
+  Leika, Bruno, Jack und Leo können Daisy begleiten. Ein persönlicher Moment
+  mit Jack ist optional. Der Questtyp Nebenquest ist vorbereitet.
+- **Orientierung.** Das aktuelle Ziel steht in der Seitenleiste oder über dem
+  Terminalmenü. Reisen wechselt den Ort. Mit „Erkunden“ sucht Daisy dort nach
+  Dingen, Spuren und festen Gegnern. Im Terminal zeigt „Status“ das Questbuch.
+- **Kampf.** Daisy handelt einmal pro Runde. Ihre Gefährten geben passive
+  Boni. Die Vorschau zeigt möglichen Schaden vor Verteidigung. Der
+  tatsächliche Schaden ist auf die verbleibenden LP des Ziels begrenzt.
+  Es gibt drei Attacken, Heilmittel, zwei Halsbänder, Reisegruppen von einem
+  bis fünf Gegnern und neun wiederholbare Dungeons.
+- **Inventar.** Auf Level 1 hat Daisy zehn Plätze, pro Aufstieg kommen zwei
+  dazu. Überzählige Gegenstände bleiben am Ort. In Baumhäusern kann Daisy
+  rasten und Stapel ablegen. Questgegenstände und angelegte Ausrüstung bleiben
+  geschützt.
+- **Desktop.** Bilder lassen sich anklicken und vergrößern. Die Tasten 1 bis 9
+  wählen Aktionen in der angezeigten Reihenfolge, Esc betätigt „Zurück“,
+  sofern angeboten. „Verlauf“ zeigt Meldungen seit dem Start oder Laden der
+  aktuellen Runde. Längere Texte und die Seitenleiste sind scrollbar.
+
+## Speichern und Fortsetzen
+
+Die Desktop-App hat drei manuelle Slots und einen Autosave. Manuell speichern
+kannst du in der Welt und während einer Storyauswahl. Im Kampf musst du vorher
+fliehen oder den Kampf beenden. Nach einer Niederlage kannst du laden, neu
+anfangen oder zum Titel zurückkehren. Ein abgeschlossenes Abenteuer bleibt
+beim Laden abgeschlossen.
+
+Im Terminal sichern Menüpunkt 5 und die Rast in einem Baumhaus in
+`saved_game.json` im Arbeitsordner. Vor dem Beenden selbst speichern.
+Die Desktop-App kann auch diese Datei laden. Beide Oberflächen prüfen die
+passende `.bak`, wenn die Hauptdatei fehlt oder beschädigt ist.
+[Speicherorte, Migration und Rettung](docs/SAVEGAME.md)
+
+## Entwicklung und Blindtest
 
 ```bash
 python -m pip install ".[dev]"
 python -m pytest
-ruff check daisy tests run_game.py
+ruff check daisy tests tools run_game.py run_gui.py
+ruff format --check daisy tests tools run_game.py run_gui.py
+python -m compileall -q daisy run_game.py run_gui.py
 ```
 
-## Projektstruktur
-
-```text
-daisy/
-  game.py       Gemeinsamer Spielzustand und Terminal-Präsentation
-  combat.py     Deterministische Kampf- und Gegnerregeln
-  models.py     Figuren, Gegner und Orte
-  world.py      Laden und Validieren der Welt
-  persistence.py  Speichern und Laden als JSON
-  story.py      Storyknoten, Quests und Freundschaften
-  data/         Editierbare Welt- und Gegnerdaten
-  assets/       Illustrationen und visuelle Spielinhalte
-tests/          Automatische Tests
-docs/           Präsentation und ursprüngliche Systemskizze
-run_game.py     Einfacher Einstiegspunkt
-run_gui.py      Grafische Desktop-Version
-```
-
-## Architekturentscheidungen
-
-JSON-Dateien beschreiben Welt, Story, Bedingungen und Effekte. `story.py`,
-`combat.py` und die Methoden von `Game` wenden diese Regeln an; CLI und GUI
-zeigen deren Ergebnisse nur an. Inventare bleiben zur Savegame-Kompatibilität
-Listen aus Namen. Optionale Item-Metadaten und Ausrüstung erweitern dieses Format,
-ohne alte Gegenstände umzuschreiben.
-
-Neue Spielstände tragen eine Versionsnummer und werden atomar geschrieben.
-`saved_game.json` bleibt der Standardpfad. `slot_path()` bietet zusätzlich eine
-plattformgerechte Ablage für drei manuelle Slots und den Autosave. Die GUI nutzt
-diese Slots direkt; vorhandene `saved_game.json`-Dateien können weiterhin über
-das Lademenü geöffnet werden. Unversionierte Saves gelten beim Laden als Version
-1. Beim Überschreiben bleibt der vorherige gültige Slot als `.bak` erhalten.
-
-## Blindtest
-
-Die vorbereitete Anleitung für einen Durchlauf ohne Entwicklerwissen liegt in
-[`docs/PLAYTEST.md`](docs/PLAYTEST.md).
-
-## Denkbare Erweiterungen
-
-- zusätzliche Nebenquests und optionale NPC-Dialoge
-- eigene aktive Fähigkeiten für Daisys Freunde
-- Musik, Animationen und weitere Illustrationen
+- [Abschlussbericht zur Stabilisierung mit Story-Spoilern](docs/STABILISIERUNG.md)
+- [Blindtest ohne Lösungsweg](docs/PLAYTEST.md)
+- [Architektur und Zustandsübergänge](docs/ARCHITECTURE.md)
+- [Tests, Testdaten und Abdeckung](docs/TESTING.md)
+- [Balancing und reproduzierbare Simulationen](docs/BALANCING.md)
+- [Roadmap](docs/ROADMAP.md) und [Änderungen](CHANGELOG.md)
 
 ## Lizenz und Nutzung
 
