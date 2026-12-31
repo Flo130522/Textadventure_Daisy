@@ -552,6 +552,15 @@ class Game:
         enemy_count = generator.randint(1, team_size)
         enemies = [self.create_encounter(generator) for _ in range(enemy_count)]
         group = [enemy for enemy in enemies if enemy is not None]
+        # Daisy hat nur eine Aktion pro Runde. Ab drei Gegnern wachsen die
+        # gemeinsamen LP und die Angriffsstärke langsamer als die Gruppengröße.
+        if len(group) > 2:
+            # Freiwillige Dungeons bleiben gefährlicher als Reiseüberfälle.
+            weight = 5 if dungeon else 4
+            factor = weight / (weight + len(group) - 2)
+            for enemy in group:
+                enemy.health = enemy.max_health = max(1, round(enemy.health * factor))
+                enemy.attack_power = round(enemy.attack_power * factor)
         if dungeon and group and self.location.dungeon_loot:
             generator.choice(group).reward = generator.choice(self.location.dungeon_loot)
         return group
