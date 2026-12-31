@@ -279,6 +279,14 @@ class Game:
             quest.rewards_claimed = True
         return messages
 
+    def victory_recorded(self, enemy: Enemy) -> bool:
+        """Beleg für einen festen Gegner. Null LP allein können auch Befreiung bedeuten."""
+        return (
+            f"defeated:{enemy.name}" in self.story.flags
+            or self.player.defeated_enemies.get(enemy.name, 0) > 0
+            or (enemy.victory_processed and not enemy.is_alive)
+        )
+
     def reconcile_completed_objectives(self) -> list[str]:
         """Einmalige Ziele nachtragen, ohne Kampfsiege oder Beute erneut zu vergeben."""
         if self.over:
@@ -293,14 +301,8 @@ class Game:
             enemy = location.enemy
             if counts[enemy.name] != 1 or enemy.name in repeatable:
                 continue
-            flag = f"defeated:{enemy.name}"
-            # Null LP allein können auch eine friedliche Lösung bedeuten.
-            if (
-                flag in self.story.flags
-                or self.player.defeated_enemies.get(enemy.name, 0) > 0
-                or (enemy.victory_processed and not enemy.is_alive)
-            ):
-                self.story.flags.add(flag)
+            if self.victory_recorded(enemy):
+                self.story.flags.add(f"defeated:{enemy.name}")
                 enemy.health = 0
                 enemy.victory_processed = True
                 defeated[enemy.name] = location.name
@@ -930,17 +932,25 @@ class Game:
 def main(input_fn: Input = input, output: Output = print) -> None:
     """Startet ein neues Spiel oder lädt den lokalen Spielstand."""
 
-    from .persistence import DEFAULT_SAVE_FILE, load_game
+    from .persistence import DEFAULT_SAVE_FILE, load_with_backup, save_exists
     from .world import create_game
 
     while True:
         choice = (
             input_fn("1. Neues Spiel  2. Spiel laden\n> ").strip()
-            if DEFAULT_SAVE_FILE.exists()
+            if save_exists(DEFAULT_SAVE_FILE)
             else "1"
         )
         try:
-            game = load_game() if choice == "2" else create_game()
+            if choice == "2":
+                game, recovered = load_with_backup(DEFAULT_SAVE_FILE)
+                if recovered:
+                    output("Die Rettungskopie (.bak) wurde geladen.")
+            elif choice == "1":
+                game = create_game()
+            else:
+                output("Bitte wähle 1 oder 2.")
+                continue
         except (OSError, TypeError, ValueError, KeyError) as error:
             output(f"Das Abenteuer konnte nicht geladen werden: {error}")
             if choice != "2":

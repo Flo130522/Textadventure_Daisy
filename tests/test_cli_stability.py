@@ -2,6 +2,8 @@
 
 from unittest.mock import Mock
 
+import pytest
+
 from daisy.game import main
 from daisy.persistence import load_game, save_game
 from daisy.story import QuestState
@@ -61,7 +63,7 @@ def test_cli_bad_load_can_return_to_new_game(tmp_path, monkeypatch):
     path = tmp_path / "bad.json"
     path.write_text("broken", encoding="utf-8")
     monkeypatch.setattr("daisy.persistence.DEFAULT_SAVE_FILE", path)
-    monkeypatch.setattr("daisy.persistence.load_game", Mock(side_effect=ValueError("bad")))
+    monkeypatch.setattr("daisy.persistence.load_with_backup", Mock(side_effect=ValueError("bad")))
     game = create_game()
     game.story.complete = True
     monkeypatch.setattr("daisy.world.create_game", lambda: game)
@@ -69,3 +71,23 @@ def test_cli_bad_load_can_return_to_new_game(tmp_path, monkeypatch):
     messages = []
     main(lambda _: next(inputs), messages.append)
     assert any("nicht geladen" in message for message in messages)
+
+
+@pytest.mark.parametrize("primary", [None, "kaputt"])
+def test_cli_announces_and_loads_backup_without_rewriting_it(tmp_path, monkeypatch, primary):
+    monkeypatch.chdir(tmp_path)
+    game = create_game()
+    game.story.complete = True
+    path = tmp_path / "saved_game.json"
+    backup = tmp_path / "saved_game.json.bak"
+    save_game(game, backup)
+    before = backup.read_bytes()
+    if primary:
+        path.write_text(primary, encoding="utf-8")
+    inputs = iter(["0", "2", "6"])
+    messages = []
+    main(lambda _: next(inputs), messages.append)
+    assert any(".bak" in message for message in messages)
+    assert any("Zuhause" in message for message in messages)
+    assert backup.read_bytes() == before
+    assert path.exists() == bool(primary)
