@@ -16,14 +16,31 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(scope="module")
+def desktop(tmp_path_factory):
+    # Eine Tk-Instanz pro Anwendung. Ein erneuter Tcl-Start im selben Windows-Prozess
+    # kann an init.tcl scheitern, obwohl die erste Sitzung problemlos lief.
+    with pytest.MonkeyPatch.context() as environment:
+        folder = tmp_path_factory.mktemp("desktop")
+        environment.chdir(folder)
+        environment.setattr(persistence, "user_save_directory", lambda: folder)
+        app = DaisyApp()
+        try:
+            yield app
+        finally:
+            app.destroy()
+
+
 @pytest.fixture
-def window(tmp_path, monkeypatch):
+def window(tmp_path, monkeypatch, desktop):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(persistence, "user_save_directory", lambda: tmp_path)
     errors = []
     monkeypatch.setattr("daisy.ui.messagebox.showerror", lambda *args: errors.append(args))
     monkeypatch.setattr("daisy.ui.messagebox.askyesno", lambda *args, **kwargs: False)
-    app = DaisyApp()
+    app = desktop
+    app.show_title()
+    monkeypatch.setattr("daisy.ui.messagebox.showwarning", lambda *args: errors.append(args))
     app.report_callback_exception = lambda typ, value, tb: errors.append(value)
     state = random.getstate()
     random.seed(0)
@@ -35,7 +52,7 @@ def window(tmp_path, monkeypatch):
         assert not errors
     finally:
         random.setstate(state)
-        app.destroy()
+        app.show_title()
 
 
 def buttons(parent):
@@ -170,3 +187,34 @@ def test_recovery_preview_and_report_after_primaries_are_lost(window):
     persistence.slot_path("slot-1").write_text("{}", encoding="utf-8")
     click(window, "Zum Titel", "Spielstand laden", "Slot 1 (Sicherung)")
     assert "Sicherung" in window.story.get("1.0", "end")
+
+
+def test_shortcuts_history_and_group_target_selection(window):
+    click(window, "Neues Abenteuer", "Speichern")
+    window.focus_force()
+    window.update()
+    window.event_generate("<Escape>")
+    window.update()
+    assert window.interaction_mode == "story"
+    window.event_generate("<KeyPress-1>")
+    window.update()
+    assert window.game.story.current_node == "morning_father"
+    click(window, "Verlauf")
+    assert any(
+        "Verlauf" in child.title()
+        for child in window.winfo_children()
+        if child.winfo_class() == "Toplevel"
+    )
+    window.game.story.complete = True
+    window.game.current_location = "Feuerreich"
+    window.game.story.party = ["Bruno", "Leo", "Leika", "Jack"]
+    window.show_game()
+    window.update()
+    group = window.game.create_encounter_group(random.Random(5))
+    window.start_battle(group)
+    window.update()
+    click(window, "Biss", "Ziel 5")
+    assert group[-1].health < group[-1].max_health
+    assert group[0].health == group[0].max_health
+    click(window, "Fliehen")
+    assert window.interaction_mode == "world"

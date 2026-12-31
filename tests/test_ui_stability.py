@@ -16,6 +16,7 @@ def app(monkeypatch, tmp_path):
     monkeypatch.setattr("daisy.persistence.user_save_directory", lambda: tmp_path)
     instance = object.__new__(DaisyApp)
     instance.exit_save_failed = False
+    instance.unsaved_ending = False
     instance.game = create_game()
     instance.enemies = []
     instance.active_slot = None
@@ -193,3 +194,32 @@ def test_defeat_prevents_even_direct_rest_and_healing(app, monkeypatch):
         "Neues Spiel",
         "Zum Titel",
     }
+
+
+def test_final_save_failure_requires_retry_on_exit(app, monkeypatch):
+    save = Mock(side_effect=[OSError("Voll"), None])
+    monkeypatch.setattr("daisy.ui.autosave", save)
+    warning = Mock()
+    monkeypatch.setattr("daisy.ui.messagebox.showwarning", warning)
+    app.game.story.current_node = "ending_mercy"
+    app.choose_story("end")
+    assert app.unsaved_ending
+    warning.assert_called_once()
+    app.return_to_title()
+    assert save.call_count == 2
+    assert not app.unsaved_ending
+    app.show_title.assert_called_once()
+
+
+def test_battle_healing_spends_a_turn_only_if_effective(app):
+    app.game.story.complete = True
+    app.game.player.inventory = ["Heilkraut"]
+    app.enemies = [Enemy("Test", 80, 5)]
+    app.enemy_turn = Mock()
+    app.use_consumable("Heilkraut", battle=True)
+    app.enemy_turn.assert_not_called()
+    app.game.player.take_damage(40)
+    app.use_consumable("Heilkraut", battle=True)
+    app.enemy_turn.assert_called_once()
+    assert app.game.player.health == 90
+    assert not app.game.player.inventory

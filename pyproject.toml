@@ -3,9 +3,10 @@ name = "textadventure-daisy"
 version = "0.1.0"
 description = "Das Abenteuer des Rache-Dackels"
 requires-python = ">=3.10"
+dependencies = ["Pillow>=10"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.16"]
+dev = ["pytest>=8", "ruff>=0.16", "coverage>=7"]
 
 [project.gui-scripts]
 daisy-gui = "daisy.ui:main"

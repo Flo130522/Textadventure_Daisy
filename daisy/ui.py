@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ctypes
 import sys
-import textwrap
 import tkinter as tk
 from collections import Counter
 from collections.abc import Callable
@@ -13,6 +12,9 @@ from pathlib import Path
 from tkinter import messagebox, ttk
 from typing import TYPE_CHECKING
 
+from PIL import Image, ImageOps, ImageTk
+
+from .battle_view import BattleView
 from .models import item_definition
 from .persistence import (
     DEFAULT_SAVE_FILE,
@@ -25,26 +27,12 @@ from .persistence import (
     slot_path,
 )
 from .story import StoryEngine
+from .visuals import ASSET_DIR, COLORS, Cover, Panorama, artwork, configure_styles, portrait
 from .world import create_game
 
 if TYPE_CHECKING:
     from .game import Game
     from .models import Attack, Enemy
-
-ASSET_DIR = Path(__file__).parent / "assets"
-TITLE_IMAGE = ASSET_DIR / "daisy-title.png"
-
-COLORS = {
-    "background": "#0d1821",
-    "panel": "#152632",
-    "panel_light": "#1d3442",
-    "text": "#f2ead7",
-    "muted": "#a9b8b8",
-    "gold": "#d7a84a",
-    "gold_active": "#efc76d",
-    "danger": "#a7463e",
-    "health": "#6eaa78",
-}
 
 
 class DaisyApp(tk.Tk):
@@ -59,47 +47,33 @@ class DaisyApp(tk.Tk):
         self.game: Game | None = None
         self.active_slot: str | None = None
         self.enemies: list[Enemy] = []
-        self.title_image: tk.PhotoImage | None = None
-        self.scene_image: tk.PhotoImage | None = None
+        self.scene_image: ImageTk.PhotoImage | None = None
+        self.unsaved_ending = False
         self.save_button: ttk.Button | None = None
         self.input_locked = False
         self.exit_save_failed = False
         self.protocol("WM_DELETE_WINDOW", self.close_game)
-        self._configure_styles()
+        configure_styles(self)
+        self.avatar = portrait(self)
+        self.iconphoto(True, self.avatar)
+        self.bind("<KeyPress>", self._shortcut)
         self.show_title()
 
-    def _configure_styles(self) -> None:
-        style = ttk.Style(self)
-        style.theme_use("clam")
-        style.configure(
-            "Daisy.TButton",
-            background=COLORS["gold"],
-            foreground="#17130c",
-            borderwidth=0,
-            font=("Segoe UI Semibold", 11),
-            padding=(18, 10),
-        )
-        style.map(
-            "Daisy.TButton",
-            background=[("active", COLORS["gold_active"]), ("disabled", "#53616a")],
-        )
-        style.configure(
-            "Quiet.TButton",
-            background=COLORS["panel_light"],
-            foreground=COLORS["text"],
-            borderwidth=0,
-            font=("Segoe UI", 10),
-            padding=(14, 9),
-        )
-        style.map("Quiet.TButton", background=[("active", "#29495b")])
-        style.configure(
-            "Danger.TButton",
-            background=COLORS["danger"],
-            foreground=COLORS["text"],
-            borderwidth=0,
-            font=("Segoe UI Semibold", 10),
-            padding=(14, 9),
-        )
+    def _shortcut(self, event: tk.Event) -> None:
+        if event.widget.winfo_toplevel() != self or self.game is None:
+            return
+        if not self.actions.winfo_exists() or event.state & 0xC:
+            return
+        buttons = [b for b in self.actions.winfo_children() if isinstance(b, ttk.Button)]
+        if event.keysym == "Escape":
+            for button in buttons:
+                if button["text"] == "Zurück":
+                    button.invoke()
+                    break
+        elif event.char in "123456789" and event.char:
+            index = int(event.char) - 1
+            if index < len(buttons):
+                buttons[index].invoke()
 
     def clear(self) -> None:
         for child in self.winfo_children():
@@ -109,72 +83,9 @@ class DaisyApp(tk.Tk):
         self.game = None
         self.enemies = []
         self.clear()
-        canvas = tk.Canvas(
-            self,
-            bg=COLORS["background"],
-            highlightthickness=0,
-            width=1180,
-            height=760,
+        Cover(self, self.start_new_game, self.show_load_slots, self.has_saves()).pack(
+            fill="both", expand=True
         )
-        canvas.pack(fill="both", expand=True)
-
-        image_item = None
-        if self.title_image is None and TITLE_IMAGE.exists():
-            self.title_image = tk.PhotoImage(file=TITLE_IMAGE).subsample(2, 2)
-        if self.title_image is not None:
-            image_item = canvas.create_image(590, 0, image=self.title_image, anchor="n")
-
-        cover = canvas.create_rectangle(0, 470, 1180, 760, fill=COLORS["background"], outline="")
-        title = canvas.create_text(
-            590,
-            515,
-            text="DAS ABENTEUER DES RACHE-DACKELS",
-            fill=COLORS["gold"],
-            font=("Georgia", 26, "bold"),
-        )
-        subtitle = canvas.create_text(
-            590,
-            557,
-            text="Daisy gegen Hubertus Snickers",
-            fill=COLORS["text"],
-            font=("Georgia", 17, "italic"),
-        )
-
-        new_button = ttk.Button(
-            canvas,
-            text="Neues Abenteuer",
-            style="Daisy.TButton",
-            command=self.start_new_game,
-        )
-        new_window = canvas.create_window(480, 625, window=new_button, width=220)
-        load_button = ttk.Button(
-            canvas,
-            text="Spielstand laden",
-            style="Quiet.TButton",
-            command=self.show_load_slots,
-            state="normal" if self.has_saves() else "disabled",
-        )
-        load_window = canvas.create_window(710, 625, window=load_button, width=200)
-        footer = canvas.create_text(
-            590,
-            705,
-            text="Ein kleines datengetriebenes Text-RPG",
-            fill=COLORS["muted"],
-            font=("Segoe UI", 10),
-        )
-
-        def center_title(event: tk.Event) -> None:
-            center = event.width / 2
-            canvas.coords(cover, 0, 470, event.width, max(760, event.height))
-            canvas.coords(title, center, 515)
-            canvas.coords(subtitle, center, 557)
-            canvas.coords(new_window, center - 115, 625)
-            canvas.coords(load_window, center + 115, 625)
-            canvas.coords(footer, center, 705)
-            if image_item is not None:
-                canvas.coords(image_item, center, 0)
-
-        canvas.bind("<Configure>", center_title)
 
     def start_new_game(self) -> None:
         self.game = create_game()
@@ -191,15 +102,11 @@ class DaisyApp(tk.Tk):
         """Zeigt valide Saves mit genug Kontext für eine sichere Auswahl."""
 
         self.clear()
-        frame = tk.Frame(self, bg=COLORS["background"], padx=80, pady=55)
+        banner = Panorama(self)
+        banner.pack(fill="x")
+        banner.update_place("Spielstand laden", "Daisy  /  Abenteuer fortsetzen", False)
+        frame = tk.Frame(self, bg=COLORS["background"], padx=80, pady=20)
         frame.pack(fill="both", expand=True)
-        tk.Label(
-            frame,
-            text="ABENTEUER FORTSETZEN",
-            bg=COLORS["background"],
-            fg=COLORS["gold"],
-            font=("Georgia", 24, "bold"),
-        ).pack(pady=(0, 24))
         saves = {save.slot: save for save in available_saves()}
         for slot in ("autosave", *MANUAL_SLOTS):
             label = "Autosave" if slot == "autosave" else slot.replace("slot-", "Slot ")
@@ -219,7 +126,7 @@ class DaisyApp(tk.Tk):
             ttk.Button(
                 frame,
                 text=label,
-                style="Quiet.TButton",
+                style="Choice.TButton",
                 command=lambda selected=slot: self.load_saved_game(slot=selected),
             ).pack(fill="x", pady=5)
         if save_exists():
@@ -245,7 +152,7 @@ class DaisyApp(tk.Tk):
         self.active_slot = None if legacy or slot == "autosave" else slot
         self.show_game()
         if from_backup:
-            self.log("Spielstand aus der Sicherung (.bak) wiederhergestellt.")
+            self.log("Spielstand aus der Sicherung (.bak) wiederhergestellt.", "notice")
         elif self.interaction_mode == "world":
             self.log("Willkommen zurück, Daisy. Dein Abenteuer geht weiter.")
 
@@ -256,28 +163,15 @@ class DaisyApp(tk.Tk):
         self.enemies = []
         self.exit_save_failed = False
 
-        header = tk.Frame(self, bg=COLORS["background"], padx=24, pady=18)
-        header.pack(fill="x")
-        tk.Label(
-            header,
-            text="DAISY",
-            bg=COLORS["background"],
-            fg=COLORS["gold"],
-            font=("Georgia", 21, "bold"),
-        ).pack(side="left")
-        self.location_label = tk.Label(
-            header,
-            bg=COLORS["background"],
-            fg=COLORS["text"],
-            font=("Segoe UI Semibold", 14),
-        )
-        self.location_label.pack(side="right")
-
-        body = tk.Frame(self, bg=COLORS["background"], padx=24)
+        self.unsaved_ending = False
+        self.history: list[str] = []
+        self.header = Panorama(self)
+        self.header.pack(fill="x")
+        body = tk.Frame(self, bg=COLORS["background"], padx=18, pady=14)
         body.pack(fill="both", expand=True)
-        left = tk.Frame(body, bg=COLORS["panel"], padx=22, pady=18)
-        right = tk.Frame(body, bg=COLORS["panel_light"], width=290, padx=20, pady=18)
-        right.pack(side="right", fill="y", padx=(18, 0))
+        left = tk.Frame(body, bg=COLORS["panel"], padx=20, pady=12)
+        right = tk.Frame(body, bg=COLORS["panel_light"], width=300, padx=16, pady=14)
+        right.pack(side="right", fill="y", padx=(14, 0))
         right.pack_propagate(False)
         left.pack(side="left", fill="both", expand=True)
 
@@ -285,19 +179,22 @@ class DaisyApp(tk.Tk):
         # Status- und Inventartexten, damit sie auch bei kleinen Fenstern sichtbar bleibt.
         bottom = tk.Frame(right, bg=COLORS["panel_light"])
         bottom.pack(side="bottom", fill="x")
+        ttk.Button(bottom, text="Verlauf", style="Nav.TButton", command=self.show_history).pack(
+            side="left", fill="x", expand=True, padx=(0, 6)
+        )
         self.save_button = ttk.Button(
             bottom,
             text="Speichern",
-            style="Quiet.TButton",
+            style="Nav.TButton",
             command=self.show_save_actions,
         )
-        self.save_button.pack(fill="x", pady=4)
+        self.save_button.pack(side="left", fill="x", expand=True, padx=(0, 6))
         ttk.Button(
             bottom,
             text="Zum Titel",
-            style="Quiet.TButton",
+            style="Nav.TButton",
             command=self.return_to_title,
-        ).pack(fill="x", pady=4)
+        ).pack(side="left", fill="x", expand=True)
 
         self.scene_label = tk.Label(
             left,
@@ -305,7 +202,7 @@ class DaisyApp(tk.Tk):
             bd=0,
         )
         # Die Aktionsleiste behält ihren Platz auch bei einem großen Szenenbild.
-        self.actions = tk.Frame(left, bg=COLORS["panel"], pady=14)
+        self.actions = tk.Frame(left, bg=COLORS["panel"], pady=4)
         self.actions.pack(side="bottom", fill="x")
         self.log_panel = tk.Frame(left, bg=COLORS["panel"])
         self.log_panel.pack(fill="both", expand=True)
@@ -318,37 +215,26 @@ class DaisyApp(tk.Tk):
             fg=COLORS["text"],
             insertbackground=COLORS["text"],
             relief="flat",
-            font=("Georgia", 12),
-            spacing1=4,
-            spacing3=9,
+            font=("Georgia", -18),
+            spacing1=2,
+            spacing2=4,
+            spacing3=4,
             padx=6,
             pady=6,
             state="disabled",
         )
+        self.story.tag_configure("story", spacing3=12)
+        self.story.tag_configure("notice", foreground=COLORS["gold"])
         self.pack_scrollable(self.story)
-        self.battle_label = tk.Label(
-            left,
-            justify="left",
-            bg=COLORS["background"],
-            fg=COLORS["text"],
-            font=("Consolas", 11, "bold"),
-            padx=12,
-            pady=8,
+        self.story.tag_configure(
+            "scene", foreground=COLORS["gold"], font=("Georgia", -23, "bold"), spacing3=12
         )
-        tk.Label(
-            right,
-            text="STATUS",
-            bg=COLORS["panel_light"],
-            fg=COLORS["gold"],
-            font=("Segoe UI Semibold", 12),
-        ).pack(anchor="w")
+        self.story.tag_configure("entry", foreground=COLORS["muted"], font=("Segoe UI", -15))
+        self.battle_label = BattleView(left)
         self.health_canvas = tk.Canvas(
-            right,
-            height=18,
-            bg=COLORS["background"],
-            highlightthickness=0,
+            right, height=124, bg=COLORS["panel_light"], highlightthickness=0
         )
-        self.health_canvas.pack(fill="x", pady=(6, 12))
+        self.health_canvas.pack(fill="x", pady=(0, 8))
         self.status = tk.Text(
             right,
             height=1,
@@ -356,14 +242,19 @@ class DaisyApp(tk.Tk):
             wrap="word",
             bg=COLORS["panel_light"],
             fg=COLORS["text"],
-            font=("Segoe UI", 11),
+            font=("Segoe UI", -15),
             relief="flat",
             state="disabled",
         )
         self.status.tag_configure(
-            "heading", foreground=COLORS["gold"], font=("Segoe UI", 12, "bold")
+            "heading",
+            foreground=COLORS["gold"],
+            font=("Segoe UI", -13, "bold"),
+            spacing3=5,
+            spacing1=7,
         )
-        self.status.tag_configure("inventory", foreground=COLORS["muted"], font=("Segoe UI", 10))
+        self.status.tag_configure("inventory", foreground=COLORS["muted"], font=("Segoe UI", -14))
+        self.status.tag_configure("warning", foreground="#fa9680")
         self.pack_scrollable(self.status)
         self.refresh()
         self.restore_actions(new_scene=True)
@@ -379,7 +270,14 @@ class DaisyApp(tk.Tk):
         if self.game is None:
             return
         player = self.game.player
-        self.location_label.configure(text=self.game.current_location)
+        state = self.game.story
+        self.header.update_place(
+            self.game.current_location,
+            state.chapter,
+            state.current_node
+            in {"prologue_morning", "morning_father", "morning_mother", "collectors_arrive"}
+            and self.interaction_mode == "story",
+        )
         if self.interaction_mode == "battle":
             objective = "Wähle eine Attacke, nutze ein Heilitem oder fliehe."
         elif self.interaction_mode == "story":
@@ -388,18 +286,21 @@ class DaisyApp(tk.Tk):
             objective = self.game.primary_objective()
         self.status.configure(state="normal")
         self.status.delete("1.0", "end")
-        self.status.insert(
-            "end",
-            f"Level {player.level} · {player.health}/{player.max_health} LP\n"
-            f"{player.experience}/{player.experience_for_next_level} EP"
-            f" · {sum(player.defeated_enemies.values())} Siege\n\n"
-            f"{self.game.story.chapter}\n\n"
-            f"Nächstes Ziel\n{objective}\n\n"
-            f"Team: {', '.join(self.game.story.party) or 'Daisy allein'}\n"
-            f"Ausrüstung: {', '.join(player.equipment.values()) or 'Keine'}\n"
-            f"Ausrüstungsboni: ANG +{player.equipment_attack_bonus}, "
-            f"VER +{player.equipment_defense_bonus}\n\n",
-        )
+        self.status.insert("end", "NÄCHSTES ZIEL\n", "heading")
+        self.status.insert("end", objective + "\n")
+        if poison := player.statuses.get("Vergiftung"):
+            self.status.insert("end", f"Vergiftet: noch {poison}× 5 LP\n", "warning")
+        self.status.insert("end", "TEAM\n", "heading")
+        self.status.insert("end", (", ".join(state.party) or "Daisy allein") + "\n")
+        self.status.insert("end", "AUSRÜSTUNG\n", "heading")
+        equipment = ", ".join(player.equipment.values()) or "Kein Halsband angelegt"
+        self.status.insert("end", equipment + "\n")
+        if player.equipment:
+            self.status.insert(
+                "end",
+                f"ANG +{player.equipment_attack_bonus}   VER +{player.equipment_defense_bonus}\n",
+                "inventory",
+            )
         self.status.insert("end", "INVENTAR\n", "heading")
         items = self.game.inventory_summary(detailed=False)
         self.status.insert(
@@ -410,25 +311,95 @@ class DaisyApp(tk.Tk):
         )
         self.status.yview_moveto(0)
         self.status.configure(state="disabled")
-        self.health_canvas.delete("all")
-        self.health_canvas.update_idletasks()
-        width = max(1, self.health_canvas.winfo_width())
-        ratio = player.health / player.max_health
-        self.health_canvas.create_rectangle(0, 0, width, 18, fill=COLORS["background"], outline="")
-        self.health_canvas.create_rectangle(
-            0,
-            0,
-            width * ratio,
-            18,
-            fill=COLORS["health"] if ratio > 0.3 else COLORS["danger"],
-            outline="",
-        )
+        self._draw_stats()
 
-    def log(self, message: str) -> None:
+    def _draw_stats(self) -> None:
+        player = self.game.player
+        canvas = self.health_canvas
+        canvas.delete("all")
+        canvas.create_image(28, 29, image=self.avatar)
+        canvas.create_text(
+            66, 16, anchor="w", text="Daisy", font=("Georgia", -23, "bold"), fill=COLORS["text"]
+        )
+        canvas.create_text(
+            66,
+            42,
+            anchor="w",
+            text=f"Level {player.level}   ·   {sum(player.defeated_enemies.values())} Siege",
+            font=("Segoe UI", -14, "bold"),
+            fill=COLORS["gold"],
+        )
+        for y, label, value, maximum, tint in [
+            (
+                69,
+                "Lebenspunkte",
+                player.health,
+                player.max_health,
+                "#ee8772" if player.health / player.max_health <= 0.3 else COLORS["health"],
+            ),
+            (103, "Erfahrung", player.experience, player.experience_for_next_level, COLORS["gold"]),
+        ]:
+            canvas.create_text(
+                1, y, anchor="w", text=label, font=("Segoe UI", -13), fill=COLORS["muted"]
+            )
+            canvas.create_text(
+                249,
+                y,
+                anchor="e",
+                text=f"{value} / {maximum}",
+                font=("Segoe UI", -13, "bold"),
+                fill=tint,
+            )
+            canvas.create_line(3, y + 14, 247, y + 14, width=5, fill="#314654", capstyle="round")
+            if value:
+                canvas.create_line(
+                    3,
+                    y + 14,
+                    3 + 244 * (value / maximum),
+                    y + 14,
+                    width=5,
+                    fill=tint,
+                    capstyle="round",
+                )
+
+    def log(self, message: str, tag: str = "entry") -> None:
+        self.history.append(message.strip())
         self.story.configure(state="normal")
-        self.story.insert("end", message.strip() + "\n\n")
-        self.story.see("end")
+        if tag == "scene":
+            self.story.delete("1.0", "end")
+        self.story.insert("end", message.strip() + "\n", tag)
         self.story.configure(state="disabled")
+        if tag == "notice":
+            self.story.see("end")
+        elif tag == "entry":
+            self.after_idle(self._scroll_to_latest)
+        elif tag == "scene":
+            self.story.yview_moveto(0)
+
+    def _scroll_to_latest(self) -> None:
+        if self.story.winfo_exists() and self.interaction_mode != "story":
+            self.story.see("end")
+
+    def show_history(self) -> None:
+        popup = tk.Toplevel(self)
+        popup.title("Verlauf seit Spielbeginn oder Laden")
+        popup.geometry("720x520")
+        popup.bind("<Escape>", lambda _event: popup.destroy())
+        log = tk.Text(
+            popup,
+            bg=COLORS["panel"],
+            fg=COLORS["text"],
+            padx=20,
+            pady=20,
+            font=("Georgia", -17),
+            wrap="word",
+            borderwidth=0,
+        )
+        self.pack_scrollable(log)
+        log.insert("end", "\n\n".join(self.history))
+        log.configure(state="disabled")
+        log.see("end")
+        popup.focus_set()
 
     def set_actions(
         self,
@@ -438,27 +409,33 @@ class DaisyApp(tk.Tk):
     ) -> None:
         for child in self.actions.winfo_children():
             child.destroy()
-        for text, command, style in actions:
+        columns = 1 if vertical else 3
+        for col in range(3):
+            self.actions.grid_columnconfigure(
+                col, weight=int(col < columns), uniform="action" if col < columns else ""
+            )
+        for index, (text, command, style) in enumerate(actions):
+            # Die Ziffern entsprechen der Reihenfolge im Aktionsbereich.
+            key = "Esc" if text == "Zurück" else str(index + 1)
             button = ttk.Button(
                 self.actions,
                 text=text,
                 command=lambda callback=command: self.invoke_action(callback),
                 style=style,
             )
+            button.grid(row=index // columns, column=index % columns, sticky="nsew", padx=3, pady=3)
             if vertical:
-                button.pack(fill="x", pady=(0, 6))
-            else:
-                index = len(self.actions.grid_slaves())
-                button.grid(
-                    row=index // 3,
-                    column=index % 3,
-                    sticky="ew",
-                    padx=(0, 8),
-                    pady=(0, 6),
+                badge = tk.Label(
+                    button,
+                    text=key,
+                    bg=COLORS["panel"],
+                    fg=COLORS["gold"],
+                    padx=6,
+                    font=("Segoe UI", -13, "bold"),
+                    cursor="hand2",
                 )
-        if not vertical:
-            for column in range(3):
-                self.actions.grid_columnconfigure(column, weight=1)
+                badge.place(relx=1.0, x=-10, rely=0.5, anchor="e")
+                badge.bind("<Button-1>", lambda _, action=button: action.invoke())
 
     def invoke_action(self, command: Callable[[], None]) -> None:
         """Ignoriert doppelte Klicks, solange die erste Aktion den Zustand wechselt."""
@@ -655,15 +632,16 @@ class DaisyApp(tk.Tk):
         if new_scene:
             node = engine.current
             self.show_story_image(node.image)
-            self.log(node.title.upper())
+            self.log(node.title, "scene")
             for paragraph in node.text:
-                self.log(paragraph)
+                self.log(paragraph, "story")
+            self.story.yview_moveto(0)
         self.set_actions(
             [
                 (
                     choice.label,
                     lambda choice_id=choice.id: self.choose_story(choice_id),
-                    "Daisy.TButton",
+                    "Choice.TButton",
                 )
                 for choice in engine.available_choices
             ],
@@ -681,16 +659,15 @@ class DaisyApp(tk.Tk):
         if not path.exists():
             self.log(f"Szenenbild fehlt: {filename}")
             return
-        original = tk.PhotoImage(file=path)
         self.update_idletasks()
         available_width = max(1, self.story.winfo_width())
-        available_height = max(120, int(self.winfo_height() * 0.3))
-        factor = max(
-            1,
-            (original.width() + available_width - 1) // available_width,
-            (original.height() + available_height - 1) // available_height,
+        available_height = max(115, int((self.winfo_height() - 400) * 0.46))
+        self.scene_image = ImageTk.PhotoImage(
+            ImageOps.contain(
+                artwork(path), (available_width, available_height), Image.Resampling.LANCZOS
+            ),
+            master=self,
         )
-        self.scene_image = original.subsample(factor, factor)
         self.scene_label.configure(image=self.scene_image, cursor="hand2")
         self.scene_label.bind("<Button-1>", lambda _event: self.enlarge_story_image(path))
         self.scene_label.pack(fill="x", before=self.log_panel, pady=(0, 12))
@@ -701,15 +678,9 @@ class DaisyApp(tk.Tk):
         popup = tk.Toplevel(self)
         popup.title("Szenenbild – zum Schließen anklicken")
         popup.configure(bg=COLORS["background"])
-        original = tk.PhotoImage(file=path)
-        max_width = max(1, int(self.winfo_screenwidth() * 0.9))
-        max_height = max(1, int(self.winfo_screenheight() * 0.85))
-        factor = max(
-            1,
-            (original.width() + max_width - 1) // max_width,
-            (original.height() + max_height - 1) // max_height,
-        )
-        popup.scene_image = original.subsample(factor, factor)
+        size = (int(self.winfo_screenwidth() * 0.9), int(self.winfo_screenheight() * 0.85))
+        popup.scene_image = ImageTk.PhotoImage(ImageOps.contain(artwork(path), size), master=popup)
+        popup.bind("<Escape>", lambda _event: popup.destroy())
         label = tk.Label(
             popup,
             image=popup.scene_image,
@@ -739,7 +710,12 @@ class DaisyApp(tk.Tk):
     def resume_after_action(self, enemy: Enemy | None = None) -> None:
         """Sichert die neue Szene oder den Stand direkt vor einem festen Kampf."""
 
-        self.autosave_safely()
+        saved = self.autosave_safely()
+        self.unsaved_ending = self.game.finished and not saved
+        if not saved:
+            messagebox.showwarning(
+                "Autosave", "Automatisches Speichern fehlgeschlagen. Details im Verlauf."
+            )
         if enemy is not None:
             self.start_battle(enemy)
         else:
@@ -765,7 +741,8 @@ class DaisyApp(tk.Tk):
             self.show_main_actions()
             return
         enemies = self.game.start_journey(destination)
-        self.log(f"Daisy reist nach {destination}.")
+        self.log(destination, "scene")
+        self.log(self.game.location.description, "story")
         if self.interaction_mode == "story":
             self.resume_after_action()
         elif enemies:
@@ -878,7 +855,7 @@ class DaisyApp(tk.Tk):
             self.restore_actions()
             return
         self.active_slot = slot
-        self.log(f"{slot.replace('slot-', 'Slot ')} gespeichert.")
+        self.log(f"{slot.replace('slot-', 'Slot ')} gespeichert.", "notice")
         self.restore_actions()
 
     def autosave_safely(self) -> bool:
@@ -891,10 +868,13 @@ class DaisyApp(tk.Tk):
             self.log(f"Autosave fehlgeschlagen: {error}")
             return False
         self.exit_save_failed = False
+        self.unsaved_ending = False
         return True
 
     def prepare_exit(self) -> bool:
-        if self.interaction_mode in {"title", "defeat", "finished"}:
+        if self.interaction_mode in {"title", "defeat"} or (
+            self.interaction_mode == "finished" and not self.unsaved_ending
+        ):
             return True
         if self.enemies:
             if not messagebox.askyesno(
@@ -914,7 +894,7 @@ class DaisyApp(tk.Tk):
             self.exit_save_failed = True
             messagebox.showerror(
                 "Spielstand",
-                "Autosave fehlgeschlagen. Versuche einen manuellen Slot. Beim nächsten "
+                "Autosave fehlgeschlagen. Beim nächsten "
                 "Versuch kannst du das Abenteuer auch ohne Autosave verlassen.",
             )
             return False
@@ -932,8 +912,8 @@ class DaisyApp(tk.Tk):
         self.enemies = enemies if isinstance(enemies, list) else [enemies]
         self.set_save_enabled(False)
         self.refresh()
-        names = ", ".join(enemy.name for enemy in self.enemies)
-        self.log(f"{len(self.enemies)} Gegner greifen an: {names}")
+        heading = self.enemies[0].name if len(self.enemies) == 1 else f"{len(self.enemies)} Gegner"
+        self.log(f"Kampf gegen {heading}", "scene")
         self.battle_label.pack(fill="x", before=self.log_panel, pady=(8, 0))
         self.refresh_battle_status()
         self.show_attack_actions()
@@ -947,22 +927,22 @@ class DaisyApp(tk.Tk):
         if not self.enemies:
             self.battle_label.pack_forget()
             return
-        lines = []
-        for enemy in self.enemies:
-            maximum = max(1, enemy.max_health or enemy.health)
-            filled = round(18 * enemy.health / maximum)
-            bar = "█" * filled + "░" * (18 - filled)
-            lines.append(f"{enemy.name:<24} [{bar}] {enemy.health}/{maximum} LP")
-        self.battle_label.configure(text="\n".join(lines))
+        self.battle_label.show(self.enemies)
+
+    def attack_label(self, attack: Attack) -> str:
+        effect = (
+            f"{attack.effect_chance:.0%} {attack.effect}" if attack.effect else "Direkter Treffer"
+        )
+        return f"{attack.name}\n{self.game.attack_preview(attack)}\n{effect}"
 
     def show_attack_actions(self) -> None:
         if not self.allow_mode("battle"):
             return
         actions = [
             (
-                f"{attack.name}\n{textwrap.fill(attack.description, width=16)}",
+                self.attack_label(attack),
                 lambda selected=attack: self.show_target_actions(selected),
-                "Daisy.TButton",
+                "Attack.TButton",
             )
             for attack in self.game.player.attacks
         ]
@@ -984,14 +964,14 @@ class DaisyApp(tk.Tk):
             return
         actions = [
             (
-                f"{enemy.name} ({enemy.health}/{enemy.max_health} LP)",
+                f"Ziel {index}  ·  {enemy.health} LP",
                 lambda target=enemy: self.perform_attack(attack, target),
                 "Danger.TButton",
             )
-            for enemy in self.enemies
+            for index, enemy in enumerate(self.enemies, 1)
         ]
         actions.append(("Zurück", self.show_attack_actions, "Quiet.TButton"))
-        self.set_actions(actions, vertical=True)
+        self.set_actions(actions)
 
     def perform_attack(self, attack: Attack, enemy: Enemy) -> None:
         if not self.allow_mode("battle"):
