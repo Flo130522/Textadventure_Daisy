@@ -9,7 +9,8 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  python_tests:
+    name: Python ${{ matrix.python }}
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -32,3 +33,16 @@ jobs:
         run: |
           xvfb-run -a python -m coverage run --source=daisy -m pytest
           python -m coverage report
+
+  # The main branch requires a single check named "test" across all Python versions.
+  test:
+    needs: python_tests
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every Python version to pass
+        env:
+          MATRIX_RESULT: ${{ needs.python_tests.result }}
+        run: |
+          echo "Python test matrix result: $MATRIX_RESULT"
+          test "$MATRIX_RESULT" = "success"

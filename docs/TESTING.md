@@ -30,7 +30,10 @@ Ohne `DISPLAY` auf Linux werden die fünf Fenstertests übersprungen.
 Für einen vollständigen Lauf mit installiertem Xvfb und xauth reicht
 `xvfb-run -a python -m pytest`. Die GitHub Actions verwenden diesen virtuellen
 Bildschirm unter Ubuntu mit Python 3.10 und 3.12 auch für die Abdeckungsmessung.
-Ein fehlendes Tkinter muss vorher installiert werden.
+Der Branchschutz für `main` erwartet einen Status namens `test`. Dafür fasst
+ein eigener Job beide Ergebnisse zusammen. Er meldet nur dann Erfolg, wenn
+die gesamte Python-Matrix erfolgreich war. Ein fehlendes Tkinter muss vor
+dem lokalen Lauf installiert werden.
 
 ## Was wird womit geprüft?
 
