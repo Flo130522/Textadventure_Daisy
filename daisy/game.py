@@ -229,6 +229,8 @@ class Game:
 
         if self.over or enemy.is_alive or enemy.victory_processed:
             return []
+        if self.pacified(enemy):
+            return []
         enemy.victory_processed = True
         messages = [f"{enemy.name} wurde besiegt!"]
         self.story.flags.add(f"defeated:{enemy.name}")
@@ -279,6 +281,9 @@ class Game:
             quest.rewards_claimed = True
         return messages
 
+    def pacified(self, enemy: Enemy) -> bool:
+        return enemy.name == "Willy" and "freed_willy" in self.story.flags
+
     def victory_recorded(self, enemy: Enemy) -> bool:
         """Beleg für einen festen Gegner. Null LP allein können auch Befreiung bedeuten."""
         return (
@@ -301,7 +306,7 @@ class Game:
             enemy = location.enemy
             if counts[enemy.name] != 1 or enemy.name in repeatable:
                 continue
-            if self.victory_recorded(enemy):
+            if not self.pacified(enemy) and self.victory_recorded(enemy):
                 self.story.flags.add(f"defeated:{enemy.name}")
                 enemy.health = 0
                 enemy.victory_processed = True

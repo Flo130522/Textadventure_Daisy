@@ -86,3 +86,18 @@ def test_completed_story_choice_cannot_be_replayed():
     with pytest.raises(ValueError):
         StoryEngine(game).choose("protect")
     assert _game_to_dict(game) == before
+
+
+def test_pacified_willy_can_never_pay_combat_rewards(tmp_path):
+    game = create_game()
+    game.current_location = "Schlosstor"
+    game.story.current_node = "willy_choice"
+    game.choose_story("free")
+    path = tmp_path / "peace.json"
+    save_game(game, path)
+    for candidate in (game, load_game(path)):
+        before = _game_to_dict(candidate)
+        assert candidate.complete_victory(candidate.location.enemy) == []
+        assert candidate.reconcile_completed_objectives() == []
+        assert _game_to_dict(candidate) == before
+        assert "defeated:Willy" not in candidate.story.flags

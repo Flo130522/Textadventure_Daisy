@@ -448,7 +448,9 @@ def _validate_loaded_game(game: Game) -> None:
             raise ValueError(f"Ungültige Gegnerwerte im Spielstand: {location.name}")
         if location.enemy:
             enemy = location.enemy
-            pacified = enemy.name == "Willy" and "freed_willy" in game.story.flags
+            pacified = game.pacified(enemy)
+            if pacified and (enemy.is_alive or game.victory_recorded(enemy)):
+                raise ValueError("Willy kann nicht zugleich befreit und im Kampf sein.")
             if not enemy.is_alive and not pacified and not game.victory_recorded(enemy):
                 raise ValueError(f"Gegner ohne Lebenspunkte und Siegnachweis: {enemy.name}")
             if (
