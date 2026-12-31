@@ -100,14 +100,14 @@ def create_game() -> Game:
         role="Nahkampf-Spezialistin",
     )
     locations = create_world()
-    from .story import load_story, load_story_guidance, load_story_triggers
+    from .story import campaign_guidance, campaign_nodes, campaign_triggers
 
-    trigger_locations = {trigger.location for trigger in load_story_triggers()}
+    trigger_locations = {trigger.location for trigger in campaign_triggers()}
     unknown_trigger_locations = trigger_locations - locations.keys()
     if unknown_trigger_locations:
         raise ValueError(f"Storytrigger an unbekannten Orten: {sorted(unknown_trigger_locations)}")
     guidance_locations = {
-        item.destination for item in load_story_guidance() if item.destination is not None
+        item.destination for item in campaign_guidance() if item.destination is not None
     }
     unknown_guidance_locations = guidance_locations - locations.keys()
     if unknown_guidance_locations:
@@ -120,7 +120,12 @@ def create_game() -> Game:
     known_enemies = fixed_enemies | {
         encounter.name for location in locations.values() for encounter in location.encounters
     }
-    nodes = load_story()
+    nodes = campaign_nodes()
+    for trigger in campaign_triggers():
+        if locations[trigger.location].enemy is None and any(
+            choice.starts_battle for choice in nodes[trigger.node].choices
+        ):
+            raise ValueError(f"Storykampf ohne Gegner: {trigger.id}")
     for node in nodes.values():
         for choice in node.choices:
             quest = choice.effects.get("start_quest")

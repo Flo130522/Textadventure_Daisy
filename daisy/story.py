@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -141,6 +142,7 @@ class StoryChoice:
     next_node: str
     effects: dict[str, Any] = field(default_factory=dict)
     conditions: ChoiceConditions = field(default_factory=ChoiceConditions)
+    starts_battle: bool = False
 
 
 @dataclass(frozen=True)
@@ -170,7 +172,7 @@ class StoryTrigger:
 
     def matches(self, game: Game) -> bool:
         state = game.story
-        if f"triggered:{self.id}" in state.flags:
+        if f"triggered:{self.id}" in state.flags or self.node in state.choices:
             return False
         if self.location != game.current_location or game.player.level < self.min_level:
             return False
@@ -271,13 +273,8 @@ def load_story(path: Path = STORY_FILE) -> dict[str, StoryNode]:
             choice_data["conditions"] = ChoiceConditions(**conditions)
             choice = StoryChoice(**choice_data)
             validate_effects(choice.effects, f"{context}, Choice {choice.id}")
-            if not isinstance(choice.effects, dict):
-                raise TypeError(f"Effekte müssen ein Objekt sein: {choice.id}")
-            unknown_effects = set(choice.effects) - KNOWN_EFFECTS
-            if unknown_effects:
-                raise ValueError(
-                    f"Unbekannte Storyeffekte bei {choice.id}: {sorted(unknown_effects)}"
-                )
+            if choice.starts_battle and choice.next_node != "COMPLETE":
+                raise ValueError(f"Ein Kampf muss die Szene abschließen: {choice.id}")
             if choice.conditions.min_level < 1:
                 raise ValueError(f"Ungültiges Mindestlevel bei Entscheidung: {choice.id}")
             if any(level < 0 for level in choice.conditions.min_friendship.values()):
@@ -294,15 +291,6 @@ def load_story(path: Path = STORY_FILE) -> dict[str, StoryNode]:
                 raise ValueError(f"Ungültiges Questziel bei Entscheidung: {choice.id}")
             if quest and bool(quest.get("objective_type")) != bool(quest.get("objective_target")):
                 raise ValueError(f"Unvollständiges Questziel bei Entscheidung: {choice.id}")
-            if quest and (
-                not isinstance(quest.get("target", 1), int) or quest.get("target", 1) < 1
-            ):
-                raise ValueError(f"Ungültiges Questziel bei Entscheidung: {choice.id}")
-            if quest and (
-                not isinstance(quest.get("reward_experience", 0), int)
-                or quest.get("reward_experience", 0) < 0
-            ):
-                raise ValueError(f"Ungültige Quest-EP bei Entscheidung: {choice.id}")
             choices.append(choice)
         node = StoryNode(
             id=raw_node["id"],
@@ -441,6 +429,22 @@ def load_story_triggers(path: Path = STORY_FILE) -> tuple[StoryTrigger, ...]:
     return tuple(triggers)
 
 
+# Nur mitgelieferte Definitionen teilen. Explizite Dateilader lesen immer neu.
+@cache
+def campaign_nodes() -> dict[str, StoryNode]:
+    return load_story()
+
+
+@cache
+def campaign_triggers() -> tuple[StoryTrigger, ...]:
+    return load_story_triggers()
+
+
+@cache
+def campaign_guidance() -> tuple[StoryGuidance, ...]:
+    return load_story_guidance()
+
+
 class StoryEngine:
     """Wendet Storyentscheidungen auf einen Spielstand an."""
 
@@ -451,8 +455,8 @@ class StoryEngine:
         triggers: tuple[StoryTrigger, ...] | None = None,
     ) -> None:
         self.game = game
-        self.nodes = nodes if nodes is not None else load_story()
-        self.triggers = triggers if triggers is not None else load_story_triggers()
+        self.nodes = nodes if nodes is not None else campaign_nodes()
+        self.triggers = triggers if triggers is not None else campaign_triggers()
 
     @property
     def current(self) -> StoryNode:
@@ -465,7 +469,7 @@ class StoryEngine:
         )
 
     def choose(self, choice_id: str) -> list[str]:
-        if self.game.story.complete or self.game.finished or not self.game.player.is_alive:
+        if self.game.phase() != "story":
             raise ValueError("Im aktuellen Spielzustand ist keine Storyentscheidung möglich.")
         choice = next(
             (candidate for candidate in self.available_choices if candidate.id == choice_id),
@@ -486,7 +490,7 @@ class StoryEngine:
     def activate_location_trigger(self) -> bool:
         """Aktiviert den ersten passenden, bisher ungenutzten Ortsauslöser."""
 
-        if not self.game.story.complete:
+        if self.game.phase() != "world":
             return False
         trigger = next((item for item in self.triggers if item.matches(self.game)), None)
         if trigger is None:
